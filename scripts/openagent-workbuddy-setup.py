@@ -191,7 +191,9 @@ def sync_plugins(deadline):
     except (OSError, ValueError, TypeError, AttributeError):
         raise SystemExit('宿主市场登记无法读取；停止同步') from None
     command = native_cli()
+    # 显式管理子进程启用安装和跨进程锁，不继承会话宿主的裁剪模式或修改父环境。
     environment = dict(os.environ, WORKBUDDY_CONFIG_DIR=str(root), CODEBUDDY_CONFIG_DIR=str(root),
+                       CODEBUDDY_DISABLE_PLUGIN_INSTALLS='0', CODEBUDDY_IN_PROCESS_LOCKS='0',
                        CODEBUDDY_PLUGIN_BACKGROUND_MANAGEMENT='0', CODEBUDDY_SKIP_BUILTIN_MARKETPLACE='1')
     entry = Path(command[-1]).resolve()
     dist = entry.parent.parent / 'dist'
