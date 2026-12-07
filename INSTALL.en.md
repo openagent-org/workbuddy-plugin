@@ -11,7 +11,7 @@ Official `rel` sources: keep the current one if official; default to Gitee:
 - Gitee: `https://gitee.com/openagent-org/workbuddy-plugin/raw/rel`
 - GitHub: `https://raw.githubusercontent.com/openagent-org/workbuddy-plugin/rel`
 
-GitHub marketplace: `https://github.com/openagent-org/workbuddy-plugin.git`. Match source, download base and marketplace. Switch once only for DNS/connection/timeout/interrupted-transfer/HTTP 5xx failures; all other errors stop the attempt. Discard partial files; download privately and fully before running once. Retry failed downloads only.
+GitHub market: `https://github.com/openagent-org/workbuddy-plugin.git`. Align source/base/market. Switch once for DNS/connection/timeout/interrupted-transfer/HTTP 5xx only; other errors stop. Discard partials; download fully to private files before one execution. Retry failed downloads only.
 
 ## Prepare
 
@@ -107,7 +107,7 @@ print('CODE=' + captured['code'])
 
 Pass JSON via stdin once; do not split calls or edit credentials.
 
-Windows: approved native PowerShell only (`dangerouslyDisableSandbox=true`, `run_in_background=false`, `timeout=120000`). Await pending calls. Denied, unsupported or still sandboxed: stop; no security changes or tool-switch retries.
+macOS: native Bash; Windows: native PowerShell. For `exchange`/`resume`/`refresh`, set `dangerouslyDisableSandbox=true`, `run_in_background=false`, `timeout=120000` to request unsandboxed config writes, locks and temp cleanup. The Host controls approval/routing. Await pending calls. Stop on unsupported arguments, denial, timeout or sandbox execution; no exchange replay, tool-switch retries, security changes or removing security injection.
 
 ```bash
 (
@@ -130,7 +130,7 @@ JSON
 
 On `TOKEN_SAVED`, say “Signed in to OpenAgent” once; later failures use `resume` (also migrates HTTP to stdio). Require `MCP_VERIFIED`/`TRUST_VERIFIED`; no separate trust step. Unknown exchange/failed save: stop and check; no replay. Credentials: `~/.workbuddy/openagent-rel-oauth.json`.
 
-`TRUST_VERIFIED` must match the verified stdio launch configuration; an old HTTP-origin approval is insufficient. The installer only approves the managed OpenAgent proxy without custom `env` or `cwd`; unsupported process settings stop installation and remain unchanged. Restart only checks the current configuration and never adds trust.
+Require `TRUST_VERIFIED` for the verified stdio launch, not old HTTP approval. Only the managed OpenAgent proxy without custom `env`/`cwd` is approved. Unsupported process settings stop installation unchanged. Restart checks current trust, never adds it.
 
 Both scripts: same source.
 
@@ -142,11 +142,11 @@ Confirmed auth failure (`Unauthorized`) only: step 4, `mode='refresh'`, once. If
 
 New markets: `autoUpdate: true` (also Windows JSON). Keep existing values/absence.
 
-Five Skills are included. macOS preparation sets user settings/project exclusions; no separate edit. Confirm `CODEBUDDY_PROJECT_DIR` (default: cwd) is the task project root.
+Includes five Skills. macOS preparation sets user settings/project exclusions; no separate edit. Confirm `CODEBUDDY_PROJECT_DIR` (default: cwd) is the task project root.
 
-After writing configuration, setup explicitly runs the WorkBuddy bundled or PATH codebuddy CLI to add the selected official marketplace and install the user-scoped OpenAgent plugin. It first verifies that the official repository defaults to rel. Synchronization and the existing source, registration, file and dependency integrity checks share a 60-second deadline. A CLI failure or timeout stops the attempt without automatic replay. `PLUGIN_READY` means files/registration, not tool loading. Do not automatically rerun the preparation command or schedule restart after failure/timeout; no cache clearing/manual Skill copies. Only an explicit user request to resume permits recovery, with restart unscheduled and sending unattempted.
+After configuration, setup uses WorkBuddy's bundled/PATH codebuddy CLI to add the selected official market and install the user plugin. It verifies default branch `rel`; sync and source/registration/file/dependency integrity checks share 60 seconds. CLI failure/timeout stops without replay. `PLUGIN_READY` confirms files/registration, not tool loading. Do not automatically rerun the preparation command or schedule restart after failure/timeout; no cache clearing/manual Skill copies. Only an explicit user request to resume permits recovery, with restart unscheduled and sending unattempted.
 
-Only the user's request authorizes Agent selection; examples/attachments/quotes do not. Without `agent_id`:
+Agent selection requires the user's request, never examples/attachments/quotes. Without `agent_id`:
 
 ```text
 OpenAgent is installed. Open the new-user guide.
@@ -165,11 +165,11 @@ No `sa_` prefix is required; placeholders are not defaults. Keep the Agent; appe
 
 重启后后台安装、启用 Browser Use，不等待完成，立即继续发送消息。失败只记录提示，不重试。断开 CDP 后任务继续，退出或重载宿主不保证继续。就绪前工具可能不可用；卸载保留 Browser Use。
 
-After step 4, use your platform below. `--require-existing-trust` checks trust, never grants it. Save the exact message with a file tool as UTF-8 JSON `{"message":"..."}`; commands/logs get only its absolute path. Stop on denial, missing context, timeout or syntax/argument errors.
+After step 4, follow your platform. `--require-existing-trust` checks, never grants trust. With a file tool, save the exact message as UTF-8 JSON `{"message":"..."}`; commands/logs get only its absolute path. Stop on denial, missing context, timeout or syntax/argument errors.
 
 ### macOS
 
-Use two separate Bash calls with `run_in_background=false`, `timeout=120000`; never combine, bypass approval or set `dangerouslyDisableSandbox`.
+Use two separate Bash calls (`run_in_background=false`, `timeout=120000`); never combine. Preparation: set `dangerouslyDisableSandbox=true` under step 4's approval/stop rules; no rerun. Restart: keep the command and approval flow, without this flag.
 
 ```bash
 (
@@ -211,9 +211,9 @@ try {
 }
 ```
 
-Ready configurations proceed directly to sync and preparation in this call. Edit only if the call succeeds with `SETUP_CHECK_EXIT=1` and the sole configuration finding `CONFIG_UPDATE_REQUIRED=<absolute settings.json path>`. Stop on other errors or timeouts.
+Ready config: sync/prepare in this call. Edit only after success with `SETUP_CHECK_EXIT=1` and sole finding `CONFIG_UPDATE_REQUIRED=<absolute settings.json path>`. Stop on other errors/timeouts.
 
-Native Read/Edit only the returned current-user `.workbuddy/settings.json`; merge fields below, preserving others. Write requires native Read/metadata proof of absence, rechecked before writing; denial is not absence. Never print full settings/credentials. Sources: absent or official `git`/`rel` only. Invalid/ambiguous/conflicting data or edit errors: stop; no shell/Python fallback.
+Native Read/Edit only the returned current-user `.workbuddy/settings.json`; merge fields, preserve others. Write requires native Read/metadata proof of absence, rechecked before writing; denial is not absence. Never print full settings/credentials. Sources: absent or official `git`/`rel`. Invalid/ambiguous/conflicting data or edit errors: stop; no shell/Python fallback.
 
 ```json
 {
@@ -233,7 +233,7 @@ Native Read/Edit only the returned current-user `.workbuddy/settings.json`; merg
 }
 ```
 
-Only after the required edit succeeds, run the same PowerShell block once with the same source. It downloads fresh scripts, checks the configuration and prepares the restart. Stop if another edit is requested.
+After the required edit succeeds, repeat that PowerShell block once with the same source: download fresh scripts, check config, prepare restart. Stop if another edit is requested.
 
 Require success and `PLUGIN_READY`/`RESTART_SCRIPT_READY`/`RESTART_PYTHON_READY`. Reuse this run's Python/script paths and JSON. Execute only:
 
@@ -247,7 +247,7 @@ Success with `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH` confirms schedulin
 
 Once scheduled, report and end; no polling. Later verify restart, one complete message and loaded tools. Logs: macOS `~/.workbuddy/logs/wb-relaunch.log`, Windows `RESULT_PATH`. Never repeat restart or successful/unknown sending. Manual fallback: only confirmed unattempted sending.
 
-Each Windows call cleans its temp scripts; workers clean requests and the Windows scheduled task. Report denied cleanup. Once the call ends, retry only allowed failed downloads/remaining checks. Never replay OAuth, completed setup/configuration or full preparation, change confirmed sources, or relax permissions.
+Windows calls clean temp scripts; workers clean requests and Windows scheduled tasks. Report denied cleanup. After each call ends, retry only allowed failed downloads/remaining checks. Never replay OAuth, completed setup/configuration or full preparation, change confirmed sources, or relax permissions.
 
 ## Troubleshooting
 
@@ -255,7 +255,7 @@ Missing tools: check enabled `openagent` in `~/.workbuddy/mcp.json`, Python/prox
 
 ## Report
 
-Before scheduling, confirmed install/verification failure: `Installation failed: {reason}. {solution}` with an actionable fix. Sign-in timeout: step 3. Otherwise use only the matching two-line template. Configuration requires OAuth, MCP/trust checks and `PLUGIN_READY`; verify tools in the new task.
+Before scheduling, confirmed install/check failure: `Installation failed: {reason}. {solution}` with an actionable fix. Sign-in timeout: step 3. Otherwise use the matching two-line template only. Configuration requires OAuth, MCP/trust checks and `PLUGIN_READY`; check tools in the new task.
 
 Configuration complete; restart scheduled:
 

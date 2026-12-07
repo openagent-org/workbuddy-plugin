@@ -109,6 +109,8 @@ print('CODE=' + captured['code'])
 
 填入本次授权值，一次工具调用执行；已发布脚本内部处理 Token、MCP 和信任，不将 Token 返回给模型。授权值经 stdin JSON 传入，不放入参数；不拆分操作或编辑凭据。
 
+macOS 在本次原生 Bash 工具参数中设置 `dangerouslyDisableSandbox=true`、`run_in_background=false`、`timeout=120000`，为用户配置写入、原生文件锁和临时目录清理申请沙箱外执行；`exchange`、`resume`、`refresh` 使用同一规则。由宿主审批及选择执行路径；参数不可用、审批拒绝、超时或实际仍进入沙箱时停止，不重放换码、不自动换工具重试，不修改全局权限或移除安全注入。
+
 ```bash
 (
   set -eu
@@ -173,7 +175,7 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 
 ### macOS
 
-使用两次独立 Bash 工具调用，均设 `run_in_background=false`、`timeout=120000`，不得合并、绕过审批或设置 `dangerouslyDisableSandbox`。
+使用两次独立 Bash 工具调用，均设 `run_in_background=false`、`timeout=120000`，不得合并。第一次准备调用设置 `dangerouslyDisableSandbox=true`，按第 4 步规则申请沙箱外执行，以便原生 CLI 创建和释放设置锁、脚本清理本次临时目录；该准备调用被拒绝、超时或实际仍进入沙箱时停止，不重新执行准备命令，不修改安全配置或移除注入。第二次重启调用保持原命令及审批流程，不设置该参数。
 
 ```bash
 (
