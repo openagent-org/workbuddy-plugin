@@ -191,13 +191,13 @@ Bash, default sandbox, timeout=120000: prepare with run_in_background=false; res
 )
 ```
 
-Require exit success, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Reuse this run's path and JSON. Second call: exactly the command below; keep `openagent-workbuddy-restart.sh` and all arguments, with no wrapper or `sh` prefix.
+Require exit 0, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Use this run’s `openagent-workbuddy-restart.sh` and JSON exactly as below, without a wrapper.
 
 ```bash
 "<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
 ```
 
-End the turn on the Bash task ID. Wait for its completion notice to finish before quitting.
+End on the Bash task ID. Quit after the completion notice. Send only if the reopened host reports OpenAgent trusted and enabled.
 
 Restart only (run_in_background=true): replace the arguments with `restart-only --host-managed --require-existing-trust --wait-for-turn`.
 

@@ -203,7 +203,7 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 "<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --require-existing-trust --wait-for-turn --message-file "<完整启动消息JSON绝对路径>"
 ```
 
-原生 Bash 返回后台任务 ID 才表示已安排，此时立即结束安装轮次。独立脚本等待本次后台任务及其完成通知处理完毕，复核会话空闲后再请求正常退出。90 秒内无法确认时保留窗口。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。旧实例退出后，独立脚本重新打开 WorkBuddy 并尝试发送一次引导消息。交接失败时保留原窗口；发送结果未知时检查新任务，不补发。
+原生 Bash 返回后台任务 ID 才表示已安排，此时立即结束安装轮次。独立脚本等待本次后台任务及其完成通知处理完毕，复核会话空闲后再请求正常退出。90 秒内无法确认时保留窗口。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。宿主在交接前复核信任。旧实例退出后，独立脚本重新打开 WorkBuddy；发送前由 WorkBuddy 确认 OpenAgent 仍受信任且已启用。授权无法确认时保留窗口，引导消息不发送。交接失败时保留原窗口；发送结果未知时检查新任务，不补发。
 
 仅需重启客户端时，第二次 Bash 调用设置 `run_in_background=true` 并使用同一脚本，参数为 `restart-only --host-managed --require-existing-trust --wait-for-turn`。此模式在宿主内复核信任，检查其他活跃任务，确认独立进程已开始观察旧实例后请求正常退出。独立进程限时等待旧实例退出，再通过 macOS 打开 WorkBuddy。此模式不读取或发送启动消息。
 

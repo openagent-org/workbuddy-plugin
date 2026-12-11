@@ -332,18 +332,6 @@ def send_message(request):
     log('已连接 wb 渲染页')
 
     try:
-        ENABLE_JS=r'''(async()=>{try{
-            if(typeof wb.mcp?.setEnabled==='function'){
-                const result=await wb.mcp.setEnabled('custom-mcp:openagent',true);
-                if(result?.ok!==true)return 'rejected';
-            }else{
-                const result=await wb.connectors.setCustomMcpServerEnabled('openagent',true);
-                if(result===false||result?.ok===false||result?.success===false)return 'rejected';
-            }
-            return 'ok';
-        }catch{return 'failed';}})()'''
-        if c.evaluate(ENABLE_JS)!='ok':raise RestartError('MCP_ENABLE_NOT_CONFIRMED')
-        log('已启用 openagent')
         try:
             browser_started=c.evaluate(BROWSER_USE_JS) is True
         except Exception:
@@ -362,11 +350,19 @@ def send_message(request):
             raise RestartError('无法捕获新会话，停止发送')
         # 公开提交入口等待当前首页应用输入并完成一次发送；由宿主校验模型、权限和草稿。
         SEND_JS = r'''(async message=>{
+    let server;
+    try{
+        const {items}=await wb.mcp.list();
+        server=items.find(item=>item.id==='custom-mcp:openagent'&&item.origin?.kind==='user');
+    }catch{return {authorized:false};}
+    if(server?.trusted!==true||server.enabled!==true)return {authorized:false};
     await wb.conversations.prepareInput({target:{type:"new"},
         contentBlocks:[{type:"text",text:message}],submitMode:"blocks"});
     return {ok:true};
 })'''
         sent=c.evaluate(SEND_JS+'('+json.dumps(message)+')')
+        if sent and sent.get('authorized') is False:
+            raise RestartError('MCP_AUTH_NOT_CONFIRMED：WorkBuddy 未确认 OpenAgent 已获授权并启用，引导消息未发送。')
         if not sent or not sent.get('ok'):
             raise RestartError('SEND_API_NOT_CONFIRMED')
         log('发送 API 已确认提交')
@@ -537,7 +533,6 @@ def install_worker(pid):
                 raise RestartError('TURN_NOT_COMPLETED')
             time.sleep(.25)
         else:raise RestartError('TURN_NOT_COMPLETED')
-    verify_trust()
     check_other_sessions(request['session_id'])
     if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
     latest=path.stat()
@@ -559,9 +554,9 @@ def check_other_sessions(sid):
 def perform_restart(request,managed=False,restart_only=False):
     wait_for_turn(request)
     if request['session_id'] and request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
-    verify_trust()
     exe=app_executable()
     if managed:
+        verify_trust()
         check_other_sessions(request['session_id'])
         if app_pids()!=[request['old_pid']]:raise RestartError('TURN_APP_CHANGED')
         pid=request['old_pid']
