@@ -147,13 +147,20 @@ def stdio_trust_key(entry):
     return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest() + '::openagent'
 
 
+def read_trust_file(path, stage):
+    try:
+        if CONFIG.is_symlink() or path.is_symlink():
+            raise RestartError('TRUST_FILE_SYMLINK：'+stage+' '+path.name)
+        return path.read_bytes()
+    except OSError as error:
+        raise RestartError(f'TRUST_NOT_VERIFIED / TRUST_READ_FAILED：{stage} {path.name}（{type(error).__name__}）') from None
+
+
 def verify_trust():
     """只读核验当前 OpenAgent 配置对应的信任，不补授信任或读取凭据。"""
     path, mcp = CONFIG / 'mcp-approvals.json', CONFIG / 'mcp.json'
-    if CONFIG.is_symlink() or path.is_symlink() or mcp.is_symlink():
-        raise RestartError('TRUST_FILE_SYMLINK')
+    before = read_trust_file(mcp, '首次读取')
     try:
-        before = mcp.read_bytes()
         entry = json.loads(before.decode('utf-8-sig'))['mcpServers']['openagent']
         if entry.get('command'):
             expected = [str(CONFIG / 'openagent-rel/openagent-workbuddy-token-proxy.py'),
@@ -166,12 +173,19 @@ def verify_trust():
             key = hashlib.sha256(b'https://openagent.org').hexdigest() + '::openagent'
         else:
             raise ValueError()
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        stamp = data.get(key) if isinstance(data, dict) else None
-        if type(stamp) is not int or stamp <= 0 or mcp.is_symlink() or mcp.read_bytes() != before:
-            raise ValueError()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        raise RestartError('TRUST_NOT_VERIFIED') from None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise RestartError('TRUST_NOT_VERIFIED / TRUST_CONFIG_INVALID：mcp.json 中的 OpenAgent 配置无效') from None
+    raw = read_trust_file(path, '读取信任记录')
+    try:
+        data = json.loads(raw.decode('utf-8-sig'))
+        if not isinstance(data, dict):raise ValueError()
+    except ValueError:
+        raise RestartError('TRUST_NOT_VERIFIED / TRUST_RECORD_INVALID：mcp-approvals.json 格式无效') from None
+    if read_trust_file(mcp, '再次读取') != before:
+        raise RestartError('TRUST_NOT_VERIFIED / TRUST_CONFIG_CHANGED：核验期间 mcp.json 内容发生变化')
+    stamp = data.get(key)
+    if type(stamp) is not int or stamp <= 0:
+        raise RestartError('TRUST_NOT_VERIFIED / TRUST_RECORD_MISMATCH：mcp-approvals.json 缺少当前配置的有效信任记录')
 
 
 def start_app(executable):
