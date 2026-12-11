@@ -109,22 +109,24 @@ print('CODE=' + captured['code'])
 
 填入本次授权值，一次工具调用执行；已发布脚本内部处理 Token、MCP 和信任，不将 Token 返回给模型。授权值经 stdin JSON 传入，不放入参数；不拆分操作或编辑凭据。
 
-macOS 在本次原生 Bash 工具参数中设置 `dangerouslyDisableSandbox=true`、`run_in_background=false`、`timeout=120000`，为用户配置写入、原生文件锁和临时目录清理申请沙箱外执行；`exchange`、`resume`、`refresh` 使用同一规则。由宿主审批及选择执行路径；参数不可用、审批拒绝、超时或实际仍进入沙箱时停止，不重放换码、不自动换工具重试，不修改全局权限或移除安全注入。
+macOS 的 exchange、resume、refresh 使用宿主默认沙箱和前台 Bash（timeout=120000）。遵守审批，拒绝即停止。两个下载文件逐个清理。
 
 ```bash
 (
   set -eu
   mode='exchange'
   install_base='https://gitee.com/openagent-org/workbuddy-plugin/raw/rel'
-  exchange_dir="$(mktemp -d "${TMPDIR:-/tmp}/openagent-exchange.XXXXXX")"
-  trap 'rm -f -- "$exchange_dir/exchange.py" "$exchange_dir/openagent-workbuddy-token-proxy.py"; rmdir -- "$exchange_dir"' EXIT
+  exchange="$(mktemp "${TMPDIR:-/tmp}/openagent-exchange.XXXXXX")"
+  proxy=
+  trap 'rm -f -- "$exchange"; if [ -n "$proxy" ]; then rm -f -- "$proxy"; fi' EXIT
+  proxy="$(mktemp "${TMPDIR:-/tmp}/openagent-proxy.XXXXXX")"
   curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
     "$install_base/scripts/openagent-workbuddy-exchange.py" \
-    -o "$exchange_dir/exchange.py"
+    -o "$exchange"
   curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
     "$install_base/scripts/openagent-workbuddy-token-proxy.py" \
-    -o "$exchange_dir/openagent-workbuddy-token-proxy.py"
-  python3 "$exchange_dir/exchange.py" --mode "$mode" <<'JSON'
+    -o "$proxy"
+  python3 "$exchange" --proxy-file "$proxy" --mode "$mode" <<'JSON'
 {"client_id":"<CLIENT_ID>","code":"<AUTHORIZATION_CODE>","verifier":"<VERIFIER>"}
 JSON
 )
@@ -146,7 +148,7 @@ JSON
 
 原生插件提供五个 Skills。macOS 的准备步骤负责用户设置和当前项目命令排除项；执行前确认 `CODEBUDDY_PROJECT_DIR`（未提供时为当前目录）是任务项目根目录，不另行编辑设置。
 
-setup 写好配置后，通过 WorkBuddy 内置或 PATH 中的原生 codebuddy CLI，依次执行所选官方市场的 add 和用户级 OpenAgent install。同步前核对官方仓库默认分支为 rel；同步与原有来源、安装登记、文件和依赖完整性检查共用 60 秒期限。CLI 报错或超时停止，不自动重放。`PLUGIN_READY` 表示文件和安装登记就绪，不代表工具已加载。失败/超时后，安装 Agent 不得自动重跑准备命令或安排重启，不清缓存或手工复制 Skills；只有用户明确要求恢复，且确认未安排重启、未尝试发送时才恢复。
+setup 写好配置后，通过 WorkBuddy 内置或 PATH 中的原生 codebuddy CLI，依次执行所选官方市场的 add 和用户级 OpenAgent install。同步前核对官方仓库默认分支为 rel；同步与原有来源、安装登记、文件和依赖完整性检查共用 60 秒期限。除下述经核验的锁占用外，CLI 报错或超时停止，不自动重放。`PLUGIN_READY` 表示文件和安装登记就绪，不代表工具已加载。失败/超时后，安装 Agent 不得自动重跑准备命令或安排重启，不清缓存或手工复制 Skills；只有用户明确要求恢复，且确认未安排重启、未尝试发送时才恢复。
 
 失败回执包含阶段、CLI 退出码和固定诊断，不输出原始 CLI 日志。CLI 退出码为 `0` 仍可能报告安装失败，不得转述为“CLI 非零退出”。`SETTINGS_LOCK_DELETE_DENIED` 表示宿主拒绝清理用户设置锁目录，应查同次沙箱日志是否出现 `EISDIR`；`PLUGIN_LOCK_HELD` 表示宿主锁被占用；`PLUGIN_AUTHORITY_CHANGED` 表示插件管理上下文变化；`MARKETPLACE_NOT_READY` 表示市场或插件不可用；`CLI_TIMEOUT` 与 `CLI_START_FAILED` 分别表示超时和无法启动。未知原因返回 `CLI_FAILED`，按本次时间和失败阶段核对日志，不用其他进程或历史内置插件警告代替根因。不得删除锁、关闭安全删除或修改宿主来恢复安装。
 
@@ -177,7 +179,7 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 
 ### macOS
 
-使用两次独立 Bash 工具调用，均设 `run_in_background=false`、`timeout=120000`，不得合并。第一次准备调用设置 `dangerouslyDisableSandbox=true`，按第 4 步规则申请沙箱外执行，以便原生 CLI 创建和释放设置锁、脚本清理本次临时目录；该准备调用被拒绝、超时或实际仍进入沙箱时停止，不重新执行准备命令，不修改安全配置或移除注入。第二次重启调用保持原命令及审批流程，不设置该参数。
+使用两次独立 Bash 工具调用，均设 `run_in_background=false`、`timeout=120000`，不得合并。保留默认沙箱和原生审批。市场同步后若目标 rel 提交已经通过用户级登记、启用和文件核验，直接准备重启。其余情况继续原生安装。仅当 CLI 退出 0 且唯一失败回执为锁占用、目标提交完整性复核通过时，记录告警后继续。拒绝、其他失败或复核失败均停止。
 
 用户明确要求恢复，且上次未安排重启、未尝试发送时，可以在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。此模式保持默认沙箱，不设置 `dangerouslyDisableSandbox`；只核验现有安装，不调用 CLI 添加市场或安装插件；用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启脚本。任何核验失败都停止，不自动改回安装模式。此路径用于恢复“文件和登记已落盘，但 CLI 最后报错”的安装，不代表从空环境安装成功或更新到最新版本。准备过程使用独立临时文件并逐个清理，不创建需要 `rmdir` 的临时目录。
 

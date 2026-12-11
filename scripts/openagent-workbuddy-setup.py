@@ -201,6 +201,27 @@ def native_failure_reason(output):
     return 'CLI_FAILED：CLI 未提供可安全识别的原因；请按失败阶段和本次时间核对 WorkBuddy 插件管理日志'
 
 
+def installed_plugin_ready(expected_sha=None):
+    settings = json.loads((root / 'settings.json').read_bytes())
+    source = selected_source
+    if settings.get('enabledPlugins', {}).get(plugin) is not True or settings.get('extraKnownMarketplaces', {}).get('openagent-workbuddy', {}).get('source') != source:
+        raise SystemExit('插件未启用或市场来源不符，停止')
+    try:
+        records = json.loads((root / 'plugins/installed_plugins.json').read_bytes()).get('plugins', {}).get(plugin, [])
+    except FileNotFoundError:
+        records = []
+    for record in records:
+        if record.get('scope') != 'user': continue
+        if expected_sha and record.get('gitCommitSha') != expected_sha: continue
+        cache = Path(record['installPath']).resolve()
+        if not cache.is_relative_to(base): raise SystemExit('插件登记路径异常，停止')
+        if (official_plugin_ready(record, cache)
+                and all(p.is_file() and p.stat().st_size > 0 for p in map(cache.joinpath, required))
+                and bundle_ready(cache)):
+            return True
+    return False
+
+
 def sync_plugins(deadline):
     """显式管理固定的官方市场和用户级插件；宿主负责下载、并发锁及登记。"""
     registry = root / 'plugins/known_marketplaces.json'
@@ -225,6 +246,7 @@ def sync_plugins(deadline):
         ('市场同步', [*command, 'plugin', 'marketplace', 'add', selected_source['url'], '--name', 'openagent-workbuddy']),
         ('插件安装', [*command, 'plugin', 'install', plugin, '--scope', 'user']),
     )
+    expected_sha = None
     for name, arguments in steps:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -239,37 +261,36 @@ def sync_plugins(deadline):
         output = result.stdout + '\n' + result.stderr
         # CLI 某些错误仍返回 0；原始输出可能含本机配置，不直接回显。
         if result.returncode or re.search(r'Failed to (?:add marketplace|install plugin\(s\)):', output):
-            raise SystemExit(name + f'失败（CLI 退出码 {result.returncode}；' + native_failure_reason(output)
+            reason = native_failure_reason(output)
+            failure_lines = [line.strip().removeprefix('✘ ').strip() for line in output.splitlines()
+                             if 'Failed to ' in line]
+            if (name == '插件安装' and expected_sha
+                    and result.returncode == 0 and '[safe-delete]' not in output
+                    and failure_lines == ['Failed to install plugin(s): Lock file is already being held']
+                    and reason.startswith('PLUGIN_LOCK_HELD：')
+                    and installed_plugin_ready(expected_sha)):
+                print('PLUGIN_LOCK_HELD：CLI 报告锁占用，已核验目标提交安装完整')
+                return expected_sha
+            raise SystemExit(name + f'失败（CLI 退出码 {result.returncode}；' + reason
                              + '）；未安排重启。退出码为 0 也可能包含安装失败回执，不代表安装成功')
-        if name == '发布分支核验' and 'ref: refs/heads/rel\tHEAD' not in result.stdout.splitlines():
-            raise SystemExit('官方插件仓库默认分支不是 rel；停止同步')
+        if name == '发布分支核验':
+            if 'ref: refs/heads/rel\tHEAD' not in result.stdout.splitlines():
+                raise SystemExit('官方插件仓库默认分支不是 rel；停止同步')
+            match = re.search(r'^([0-9a-f]{40})\tHEAD$', result.stdout, re.MULTILINE)
+            expected_sha = match.group(1) if match else None
+        if name == '市场同步' and expected_sha and installed_plugin_ready(expected_sha):
+            # 宿主可能在添加市场时已经安装启用的插件，避免再次争用设置锁。
+            print('PLUGIN_ALREADY_CURRENT')
+            return expected_sha
     print('PLUGIN_SYNCED')
+    return expected_sha
 
 
 deadline = time.monotonic() + 60
-if not args.verify_only:
-    sync_plugins(deadline)
 try:
+    expected_sha = None if args.verify_only else sync_plugins(deadline)
     while True:
-        settings = json.loads((root / 'settings.json').read_bytes())
-        source = selected_source
-        if settings.get('enabledPlugins', {}).get(plugin) is not True or settings.get('extraKnownMarketplaces', {}).get('openagent-workbuddy', {}).get('source') != source:
-            raise SystemExit('插件未启用或市场来源不符，停止')
-        try:
-            records = json.loads((root / 'plugins/installed_plugins.json').read_bytes()).get('plugins', {}).get(plugin, [])
-        except FileNotFoundError:
-            records = []
-        ready = False
-        for record in records:
-            if record.get('scope') != 'user': continue
-            cache = Path(record['installPath']).resolve()
-            if not cache.is_relative_to(base): raise SystemExit('插件登记路径异常，停止')
-            if (official_plugin_ready(record, cache)
-                    and all(p.is_file() and p.stat().st_size > 0 for p in map(cache.joinpath, required))
-                    and bundle_ready(cache)):
-                ready = True
-                break
-        if ready:
+        if installed_plugin_ready(expected_sha):
             print('PLUGIN_READY')
             break
         remaining = deadline - time.monotonic()

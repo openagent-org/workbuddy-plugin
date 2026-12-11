@@ -107,22 +107,24 @@ print('CODE=' + captured['code'])
 
 Pass JSON via stdin once; do not split calls or edit credentials.
 
-macOS: native Bash; Windows: native PowerShell. For `exchange`/`resume`/`refresh`, set `dangerouslyDisableSandbox=true`, `run_in_background=false`, `timeout=120000` to request unsandboxed config writes, locks and temp cleanup. The Host controls approval/routing. Await pending calls. Stop on unsupported arguments, denial, timeout or sandbox execution; no exchange replay, tool-switch retries, security changes or removing security injection.
+macOS: native sandboxed Bash. Windows: approved native PowerShell with dangerouslyDisableSandbox=true. Use foreground calls, timeout=120000. Stop on denial or timeout; never replay exchange.
 
 ```bash
 (
   set -eu
   mode='exchange'
   install_base='https://gitee.com/openagent-org/workbuddy-plugin/raw/rel'
-  exchange_dir="$(mktemp -d "${TMPDIR:-/tmp}/openagent-exchange.XXXXXX")"
-  trap 'rm -f -- "$exchange_dir/exchange.py" "$exchange_dir/openagent-workbuddy-token-proxy.py"; rmdir -- "$exchange_dir"' EXIT
+  exchange="$(mktemp "${TMPDIR:-/tmp}/openagent-exchange.XXXXXX")"
+  proxy=
+  trap 'rm -f -- "$exchange"; if [ -n "$proxy" ]; then rm -f -- "$proxy"; fi' EXIT
+  proxy="$(mktemp "${TMPDIR:-/tmp}/openagent-proxy.XXXXXX")"
   curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
     "$install_base/scripts/openagent-workbuddy-exchange.py" \
-    -o "$exchange_dir/exchange.py"
+    -o "$exchange"
   curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
     "$install_base/scripts/openagent-workbuddy-token-proxy.py" \
-    -o "$exchange_dir/openagent-workbuddy-token-proxy.py"
-  python3 "$exchange_dir/exchange.py" --mode "$mode" <<'JSON'
+    -o "$proxy"
+  python3 "$exchange" --proxy-file "$proxy" --mode "$mode" <<'JSON'
 {"client_id":"<CLIENT_ID>","code":"<AUTHORIZATION_CODE>","verifier":"<VERIFIER>"}
 JSON
 )
@@ -171,7 +173,7 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 
 ### macOS
 
-Use two separate Bash calls (`run_in_background=false`, `timeout=120000`); never combine. Preparation: set `dangerouslyDisableSandbox=true` under step 4's approval/stop rules; no rerun. Restart: keep the command and approval flow, without this flag.
+Use two foreground Bash calls in the default sandbox (timeout=120000). After marketplace sync, skip reinstall only if the current rel commit passes the user registration, enablement and file checks. On an explicit install, accept only exit 0 with a sole lock-held failure and a verified target commit. Stop on denial or any other failure.
 
 仅用户明确要求恢复、上次未安排重启且未尝试发送时，在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。保持默认沙箱，不设置 `dangerouslyDisableSandbox`，不调用 CLI。用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启；失败即停止，不切回安装模式。此恢复不证明空环境安装或更新到最新版本。临时文件逐个清理，不使用 `rmdir`。
 

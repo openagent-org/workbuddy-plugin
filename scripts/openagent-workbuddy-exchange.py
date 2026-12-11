@@ -158,7 +158,9 @@ def main():
     """exchange 从标准输入取得授权参数；resume/refresh 仅使用私有凭据，失败不重放请求。"""
     parser = argparse.ArgumentParser(description='交换 Token、配置 MCP、验证连接并登记信任；仅输出状态。')
     parser.add_argument('--mode', choices=('exchange', 'resume', 'refresh', 'sign-in'), default='exchange')
-    mode = parser.parse_args().mode
+    parser.add_argument('--proxy-file', type=Path, help='本次从同一官方源下载的代理文件')
+    args = parser.parse_args()
+    mode = args.mode
     client_id = code = verifier = ''
     if mode == 'exchange':
         try:
@@ -208,7 +210,7 @@ def main():
         if not isinstance(headers, dict): raise SystemExit('MCP 请求头类型错误，停止')
         if runtime.parent.is_symlink() or runtime.parent.parent.is_symlink():
             raise SystemExit('代理路径包含符号链接，停止')
-        source = runtime_bytes(Path(__file__).with_name('openagent-workbuddy-token-proxy.py'))
+        source = runtime_bytes(args.proxy_file or Path(__file__).with_name('openagent-workbuddy-token-proxy.py'))
         previous_runtime = runtime_bytes(runtime) if runtime.exists() or runtime.is_symlink() else None
         saved = credential.read_bytes() if credential.exists() else None
         if saved is not None and json.loads(saved).get('resource') != url:
