@@ -2,6 +2,8 @@
 # 保留安装入口；后台为独立 Python 进程，不注册 LaunchAgent。
 set -eu
 export WB_RESTART_SOURCE="$0"
+# Python 从 here-doc 读取源码；单次安装后台另用 fd 3 接收父进程的交接。
+if [ "${1-}" = "--install-worker" ]; then exec 3<&0; fi
 exec python3 - "$@" <<'WB_RESTART_PY'
 """WorkBuddy 独立 Python 后台：等待完成、退出、直接调试启动及原 CDP 发送。"""
 import argparse,base64,hashlib,json,os,plistlib,re,signal,socket,sqlite3,struct,subprocess,sys,time,urllib.request
@@ -440,10 +442,9 @@ function run(args) {
 }
 """
 
-def restart_without_message(pid):
+def handoff_restart(pid,command,grant_data):
     import select
-    child=subprocess.Popen(['/usr/bin/osascript','-l','JavaScript','-e',REOPEN_WORKBUDDY_JS,str(pid)],
-                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=sys.stdout,
+    child=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=sys.stdout,
                            close_fds=True,start_new_session=True)
     try:
         with child.stdout as ready:
@@ -451,13 +452,109 @@ def restart_without_message(pid):
                 raise RestartError('REOPEN_OBSERVER_NOT_READY')
         if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
         with child.stdin as grant:
-            grant.write(b'GO')
-        log('普通重启进程就绪 PID='+str(child.pid)+'，已交接旧实例 PID='+str(pid))
+            grant.write(grant_data)
     except BaseException:
         child.stdin.close()
         if child.poll() is None:child.terminate()
         child.wait(timeout=5)
         raise
+    log('重启进程就绪 PID='+str(child.pid)+'，已交接旧实例 PID='+str(pid))
+
+def wait_for_install_notification(request):
+    """后台 Bash 结束会触发宿主通知轮次；只等本次命令对应的通知处理完毕。"""
+    import shlex
+    sid=request['session_id']
+    expected=os.environ['WB_RESTART_TURN_ID']
+    call_id=notification=answer=None
+    turn_completed=notice_completed=False
+    deadline=time.monotonic()+90
+    path=turn_file(sid)
+    with path.open('rb') as stream:
+        while time.monotonic()<deadline:
+            offset=stream.tell()
+            line=stream.readline()
+            if not line.endswith(b'\n'):
+                stream.seek(offset)
+                info=path.stat()
+                if not os.path.samestat(info,os.fstat(stream.fileno())) or info.st_size<offset:
+                    raise RestartError('TURN_STORE_UNAVAILABLE')
+                if not line and info.st_size==offset and turn_completed and notice_completed:
+                    log('本次安装后台任务及其完成通知已收尾')
+                    return path,info
+                time.sleep(.25)
+                continue
+            row=json.loads(line)
+            meta=row.get('providerData') or {}
+            rid=meta.get('conversationRequestId')
+            kind=row.get('type')
+            if kind=='acp-terminal-state' and row.get('requestId')==expected:
+                if row.get('error') is not None or row.get('stopReason')!='end_turn':
+                    raise RestartError('TURN_NOT_COMPLETED')
+                turn_completed=True
+            elif kind=='function_call' and row.get('name')=='Bash' and rid==expected:
+                args=json.loads(row['arguments'])
+                if args.get('run_in_background') is True:
+                    try:command=shlex.split(args['command'])
+                    except ValueError:continue
+                    if command[:2]==[os.environ['WB_RESTART_SOURCE'],'install']:call_id=row['callId']
+            elif kind=='message' and row.get('sessionId')==sid:
+                if call_id and meta.get('backgroundTaskNotification') is True and meta.get('isMeta') is True:
+                    body=''.join(b.get('text','') for b in row.get('content',[]) if b.get('type') in ('input_text','text'))
+                    match=re.search(r'<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>',body)
+                    if match and match[1]==call_id:notification=rid
+                elif notification and rid==notification and row.get('role')=='assistant':
+                    answer=row.get('id')
+                elif call_id and meta.get('startsNewUserRequest') is True and rid!=expected:
+                    raise RestartError('TURN_CHANGED')
+            elif answer and kind=='context-usage' and row.get('parentId')==answer:
+                notice_completed=True
+    raise RestartError('INSTALL_NOTIFICATION_NOT_FINISHED')
+
+def install_worker(pid):
+    """只接手已核对的旧实例；正文经私有管道传递，后台沿用当前权限。"""
+    import fcntl
+    ready=sys.stdout
+    sys.stdout=sys.stderr
+    # 同一时刻只让一个安装后台接手，退出时系统自动释放日志文件上的锁。
+    fcntl.flock(sys.stderr.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    exe=app_executable()
+    if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
+    with os.fdopen(3,'rb') as pipe:
+        print('READY',file=ready,flush=True)
+        wire=pipe.read()
+    if not wire.endswith(b'\nGO\n'):raise RestartError('REOPEN_NOT_ARMED')
+    request=json.loads(wire[:-4])
+    if request['old_pid']!=pid or request['session_id']!=os.environ.get('CODEBUDDY_SESSION_ID'):
+        raise RestartError('TURN_APP_CHANGED')
+    path,observed=wait_for_install_notification(request)
+    # end_turn 先于状态落盘；宿主会将空闲会话保存为 active 或 completed。
+    with closing(sqlite3.connect((CONFIG/'workbuddy.db').as_uri()+'?mode=ro',uri=True)) as db:
+        for _ in range(40):
+            row=db.execute('SELECT status FROM sessions WHERE id=? AND deleted_at IS NULL',
+                           (request['session_id'],)).fetchone()
+            if row and row[0] in ('active','completed'):break
+            if not row or row[0] not in ('working','planning','pending'):
+                raise RestartError('TURN_NOT_COMPLETED')
+            time.sleep(.25)
+        else:raise RestartError('TURN_NOT_COMPLETED')
+    verify_trust()
+    check_other_sessions(request['session_id'])
+    if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
+    latest=path.stat()
+    if (not os.path.samestat(latest,observed) or latest.st_size!=observed.st_size
+            or latest.st_mtime_ns!=observed.st_mtime_ns):raise RestartError('TURN_CHANGED')
+    try:os.kill(pid,signal.SIGTERM)
+    except PermissionError as error:
+        raise RestartError(f'QUIT_SIGNAL_DENIED：向已核对的 WorkBuddy 主进程发送 SIGTERM 被拒绝（errno={error.errno}），请通过 WorkBuddy 原生授权处理。') from None
+    log('独立安装后台已请求旧实例正常退出 PID='+str(pid))
+    reopen_and_send(request,exe,confirm_instance=True)
+    log('流程结束')
+
+def check_other_sessions(sid):
+    with closing(sqlite3.connect((CONFIG/'workbuddy.db').as_uri()+'?mode=ro',uri=True)) as db:
+        other=db.execute("SELECT 1 FROM sessions WHERE id<>? AND deleted_at IS NULL "
+                         "AND status IN ('working','planning','pending') LIMIT 1",(sid,)).fetchone()
+    if other:raise RestartError('OTHER_ACTIVE_SESSIONS')
 
 def perform_restart(request,managed=False,restart_only=False):
     wait_for_turn(request)
@@ -465,26 +562,50 @@ def perform_restart(request,managed=False,restart_only=False):
     verify_trust()
     exe=app_executable()
     if managed:
-        with closing(sqlite3.connect((CONFIG/'workbuddy.db').as_uri()+'?mode=ro',uri=True)) as db:
-            other=db.execute("SELECT 1 FROM sessions WHERE id<>? AND deleted_at IS NULL "
-                             "AND status IN ('working','planning','pending') LIMIT 1",(request['session_id'],)).fetchone()
-        if other:raise RestartError('OTHER_ACTIVE_SESSIONS')
+        check_other_sessions(request['session_id'])
         if app_pids()!=[request['old_pid']]:raise RestartError('TURN_APP_CHANGED')
+        pid=request['old_pid']
         if restart_only:
-            log('轮次完成、信任复核通过，正在交接普通重启 PID='+str(request['old_pid']))
-            restart_without_message(request['old_pid'])
-            return
-        log('轮次完成、信任复核通过，正在请求原实例正常退出')
-        os.kill(request['old_pid'],signal.SIGTERM)
-    else:
-        quit_app()
+            command=['/usr/bin/osascript','-l','JavaScript','-e',REOPEN_WORKBUDDY_JS,str(pid)]
+            handoff_restart(pid,command,b'GO')
+        else:
+            command=['/bin/sh',os.environ['WB_RESTART_SOURCE'],'--install-worker',str(pid)]
+            handoff_restart(pid,command,json.dumps(request).encode()+b'\nGO\n')
+        return
+    quit_app()
+    reopen_and_send(request,exe)
+
+def launch_install_app():
+    """按应用路径启动新实例，调试变量仅用于这次启动。"""
+    result=subprocess.run(['/usr/bin/open','-n','-a',str(APP),'--env',
+                           'WORKBUDDY_REMOTE_DEBUGGING_PORT='+str(PORT)],
+                          capture_output=True,timeout=30)
+    if result.returncode:raise RestartError('APP_REOPEN_FAILED')
+    for _ in range(80):
+        pids=[pid for pid in app_pids() if alive(pid)]
+        if len(pids)>1:raise RestartError('TURN_APP_CHANGED')
+        if pids:return pids[0]
+        time.sleep(.25)
+    raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
+
+def reopen_and_send(request,exe,confirm_instance=False):
     for _ in range(80):
         if not request['old_pid'] or not alive(request['old_pid']):break
         time.sleep(.5)
     time.sleep(2)
     if request['old_pid'] and alive(request['old_pid']):raise RestartError('OLD_PROCESS_STILL_ALIVE')
     log('旧实例已退出')
-    start_app(exe)
+    if confirm_instance:
+        if any(alive(p) for p in app_pids()):raise RestartError('TURN_APP_CHANGED')
+        pid=launch_install_app()
+        log('macOS 已启动 WorkBuddy PID='+str(pid))
+        for _ in range(80):
+            if not alive(pid):raise RestartError('REOPENED_PROCESS_EXITED')
+            if app_pids()==[pid]:break
+            time.sleep(.25)
+        else:raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
+    else:
+        start_app(exe)
     send_message(request)
 
 def worker():
@@ -527,18 +648,16 @@ def launch(args):
         if not directory.is_dir():directory.mkdir(parents=True,exist_ok=True)
     verify_trust();log('已核验当前 OpenAgent 配置的已有信任')
     if managed:
-        # WorkBuddy 的原生后台 Bash 任务持有本次审批，整个等待与复核在同一次调用中执行。
         request={'message':message,'session_id':sid,'old_pid':old}
         os.environ['WB_RESTART_TURN_ID']=turn_id
         with os.fdopen(os.open(LOG,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as output,redirect_stdout(output):
-            log('宿主后台任务开始')
+            log('宿主重启任务开始')
             try:
                 perform_restart(request,managed=True,restart_only=restart_only)
             except RestartError as error:
                 log(str(error));raise
             except OSError as error:
                 log('宿主后台重启失败：'+type(error).__name__);raise
-            if not restart_only:log('流程结束')
         return
     source=Path(os.environ['WB_RESTART_SOURCE']).read_text()
     source=source.split("<<'WB_RESTART_PY'\n",1)[1].rsplit('\nWB_RESTART_PY',1)[0]
@@ -559,6 +678,8 @@ def launch(args):
     log('当前任务完成后由后台重启；请结束当前回复' if sid else '后台将直接重启')
 
 def main():
+    if len(sys.argv)==3 and sys.argv[1]=='--install-worker':
+        install_worker(int(sys.argv[2]));return
     if sys.argv[1:]==['--worker']:worker();return
     parser=argparse.ArgumentParser(description='独立 Python 后台重启 WorkBuddy')
     parser.add_argument('mode',choices=['install','restart-only','help'],nargs='?',default='help')
@@ -575,8 +696,13 @@ def main():
 if __name__=='__main__':
     try:main()
     except RestartError as error:log(str(error));sys.exit(1)
-    except PermissionError:
-        log('权限不足，请通过 WorkBuddy 原生授权处理；结果未确认时不要重复重启或发送。');sys.exit(1)
+    except PermissionError as error:
+        import traceback
+        # 只输出本脚本的函数和行号；异常正文、参数和用户路径不进入日志。
+        caller=next((f for f in reversed(traceback.extract_tb(error.__traceback__))
+                     if f.filename==log.__code__.co_filename),None)
+        where=f'{caller.name} 行 {caller.lineno}' if caller else '入口'
+        log(f'权限不足（{where}，errno={error.errno}），请通过 WorkBuddy 原生授权处理；结果未确认时不要重复重启或发送。');sys.exit(1)
     except Exception as error:log('执行失败：'+type(error).__name__);sys.exit(1)
 
 WB_RESTART_PY
