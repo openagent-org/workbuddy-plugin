@@ -58,28 +58,72 @@ def quit_app():
         try:os.kill(pid,signal.SIGKILL)
         except ProcessLookupError:pass
 
-def turn_status(sid):
-    """只读当前任务状态，不查询消息正文或凭据。"""
+def verify_session(sid):
+    """保留已删除、已归档会话的退出保护；轮次终态另从宿主记录读取。"""
     path=CONFIG/'workbuddy.db'
     if path.is_symlink() or not path.is_file():raise RestartError('TURN_STORE_UNAVAILABLE')
     try:
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
-            row=db.execute('SELECT status FROM sessions WHERE id = ? AND deleted_at IS NULL',(sid,)).fetchone()
+            row=db.execute("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL AND status!='archived'",(sid,)).fetchone()
     except sqlite3.Error:raise RestartError('TURN_STORE_UNAVAILABLE') from None
     if not row:raise RestartError('TURN_NOT_FOUND')
-    return row[0]
+
+def turn_file(sid):
+    if not re.fullmatch(r'[0-9a-f-]{36}',sid):raise RestartError('TURN_CONTEXT_REQUIRED')
+    verify_session(sid)
+    projects=CONFIG/'projects'
+    files=list(projects.glob('*/'+sid+'.jsonl'))
+    if len(files)!=1:raise RestartError('TURN_STORE_UNAVAILABLE')
+    path=files[0]
+    if path.is_symlink() or path.parent.is_symlink() or projects.is_symlink() or not path.is_file():
+        raise RestartError('TURN_STORE_UNAVAILABLE')
+    return path
+
+def read_turn(stream,sid,request_id='',reason=None):
+    """只取宿主用户轮次与 ACP 终态元数据；半行留给下次读取。"""
+    while True:
+        offset=stream.tell()
+        line=stream.readline()
+        if not line:return request_id,reason,True
+        if not line.endswith(b'\n'):
+            stream.seek(offset)
+            return request_id,reason,False
+        try:
+            row=json.loads(line)
+        except ValueError:
+            raise RestartError('TURN_STORE_UNAVAILABLE') from None
+        if not isinstance(row,dict):raise RestartError('TURN_STORE_UNAVAILABLE')
+        kind=row.get('type')
+        if kind=='message' and row.get('role')=='user' and row.get('sessionId')==sid:
+            meta=row.get('providerData') or {}
+            if meta.get('startsNewUserRequest') is True:
+                request_id=meta.get('conversationRequestId')
+                if not isinstance(request_id,str) or not request_id:raise RestartError('TURN_CONTEXT_REQUIRED')
+                reason=None
+        elif kind=='acp-terminal-state' and request_id and row.get('requestId')==request_id:
+            reason='error' if row.get('error') is not None else row.get('stopReason') or 'unknown'
 
 def wait_for_turn(request):
-    """前台已经返回；后台每秒等待 completed，没有超时，失败不退出应用。"""
     sid=request['session_id']
     if not sid:return
+    expected=os.environ.get('WB_RESTART_TURN_ID')
+    if not expected:raise RestartError('TURN_CONTEXT_REQUIRED')
     log('等待当前任务 completed')
-    while True:
-        if request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
-        state=turn_status(sid)
-        if state=='completed':return
-        if state not in ('working','planning','pending'):raise RestartError('TURN_NOT_COMPLETED')
-        time.sleep(1)
+    path=turn_file(sid)
+    with path.open('rb') as stream:
+        request_id,reason='',None
+        while True:
+            if request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
+            verify_session(sid)
+            info=path.stat()
+            if not os.path.samestat(info,os.fstat(stream.fileno())) or info.st_size<stream.tell():
+                raise RestartError('TURN_STORE_UNAVAILABLE')
+            request_id,reason,complete_line=read_turn(stream,sid,request_id,reason)
+            if request_id!=expected:raise RestartError('TURN_CHANGED')
+            if reason is not None and complete_line:
+                if reason=='end_turn':return
+                raise RestartError('TURN_NOT_COMPLETED')
+            time.sleep(1)
 
 def app_executable():
     with (APP/'Contents/Info.plist').open('rb') as f:name=plistlib.load(f)['CFBundleExecutable']
@@ -336,6 +380,14 @@ def send_message(request):
         finally:
             c.close()
 
+def cleanup_request(*,preserve_error):
+    try:
+        REQUEST.unlink(missing_ok=True)
+    except OSError as error:
+        message='REQUEST_CLEANUP_FAILED：启动消息文件清理失败（'+type(error).__name__+'）'
+        if not preserve_error:raise RestartError(message) from None
+        log(message)
+
 def worker():
     """独立会话后台忽略 SIGHUP，异常清理正文；不改变或解除宿主权限。"""
     signal.signal(signal.SIGHUP,signal.SIG_IGN)
@@ -355,9 +407,11 @@ def worker():
         log('旧实例已退出')
         start_app(exe)
         send_message(request)
-        log('流程结束')
-    finally:
-        REQUEST.unlink(missing_ok=True)
+    except BaseException:
+        cleanup_request(preserve_error=True)
+        raise
+    cleanup_request(preserve_error=False)
+    log('流程结束')
 
 def launch(args):
     """验证当前任务后生成纯 Python 后台文件；返回 PID 仅说明成功创建子进程。"""
@@ -365,9 +419,13 @@ def launch(args):
     message=json.loads(Path(args.message_file).read_text())['message'] if args.message_file else args.message
     if not isinstance(message,str) or not message.strip():raise RestartError('EMPTY_MESSAGE')
     sid=os.environ.get('CODEBUDDY_SESSION_ID','')
+    turn_id=''
     if sid or args.wait_for_turn:
-        if not re.fullmatch(r'[0-9a-f-]{36}',sid):raise RestartError('TURN_CONTEXT_REQUIRED')
-        if turn_status(sid) not in ('working','planning','pending'):raise RestartError('TURN_NOT_ACTIVE')
+        with turn_file(sid).open('rb') as stream:
+            turn_id,reason,complete_line=read_turn(stream,sid)
+        if not turn_id or reason is not None or not complete_line:raise RestartError('TURN_NOT_ACTIVE')
+        host_turn=os.environ.get('CODEBUDDY_CONVERSATION_REQUEST_ID')
+        if host_turn and turn_id!=host_turn:raise RestartError('TURN_CHANGED')
     old=next(iter(app_pids()),0)
     if sid and not old:raise RestartError('TURN_APP_IDENTITY_UNAVAILABLE')
     app_executable()
@@ -384,9 +442,11 @@ def launch(args):
             LOG.chmod(0o600)
             child=subprocess.Popen([sys.executable,str(WORKER),'--worker'],stdin=subprocess.DEVNULL,
                                    stdout=output,stderr=subprocess.STDOUT,cwd=str(Path.home()),
+                                   env={**os.environ,'WB_RESTART_TURN_ID':turn_id},
                                    start_new_session=True,close_fds=True)
-    except Exception:
-        REQUEST.unlink(missing_ok=True);raise
+    except BaseException:
+        cleanup_request(preserve_error=True)
+        raise
     log('已创建独立 Python 后台 PID='+str(child.pid)+'（尚未验证存活或重启）')
     log('全程日志：'+str(LOG))
     log('当前任务完成后由后台重启；请结束当前回复' if sid else '后台将直接重启')
