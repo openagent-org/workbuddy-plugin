@@ -402,7 +402,64 @@ def cleanup_request(*,preserve_error):
         if not preserve_error:raise RestartError(message) from None
         log(message)
 
-def perform_restart(request,managed=False):
+# 观察进程只绑定已核对的应用实例，旧实例退出后请求 macOS 正常打开同一应用。
+REOPEN_WORKBUDDY_JS = r"""
+ObjC.import('AppKit')
+function run(args) {
+    const path = '/Applications/WorkBuddy.app'
+    const old = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(args[0]))
+    if (!old || old.isNil() || ObjC.unwrap(old.bundleIdentifier) !== 'com.tencent.workbuddy.mac'
+        || ObjC.unwrap(old.bundleURL.path) !== path) throw Error('TURN_APP_CHANGED')
+    const ready = $('READY\n').dataUsingEncoding($.NSUTF8StringEncoding)
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData(ready)
+    const grant = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+    if (ObjC.unwrap($.NSString.alloc.initWithDataEncoding(grant, $.NSUTF8StringEncoding)) !== 'GO')
+        throw Error('REOPEN_NOT_ARMED')
+    // 让宿主完成本次 Bash 工具的收尾。其他任务造成的退出确认仍由宿主处理。
+    delay(2)
+    const deadline = Date.now() + 45_000
+    // LaunchServices 可能在内核进程退出后短暂保留旧的应用记录。
+    // 仅当系统确认该 PID 已不存在时重开；权限不足或仍存活一律停止。
+    ObjC.bindFunction('kill', ['int', ['int', 'int']])
+    ObjC.bindFunction('__error', ['int *', []])
+    function gone() {
+        const errno = $.__error()
+        return $.kill(Number(args[0]), 0) === -1 && errno[0] === 3 // Darwin ESRCH
+    }
+    if (old.terminated || $.kill(Number(args[0]), 15) !== 0) throw Error('QUIT_REQUEST_FAILED')
+    console.log('已请求原实例正常退出 PID=' + args[0])
+    while (!gone() && Date.now() < deadline) delay(0.2)
+    if (!gone()) throw Error('OLD_PROCESS_STILL_ALIVE')
+    console.log('旧实例已退出 PID=' + args[0])
+    const ws = $.NSWorkspace.sharedWorkspace
+    const started = ws.launchApplicationAtURLOptionsConfigurationError(
+        $.NSURL.fileURLWithPath(path), $.NSWorkspaceLaunchDefault, $.NSDictionary.dictionary, Ref())
+    if (!started || started.isNil() || Number(started.processIdentifier) === Number(args[0]))
+        throw Error('APP_REOPEN_FAILED')
+    console.log('WorkBuddy 已重新打开 PID=' + started.processIdentifier)
+}
+"""
+
+def restart_without_message(pid):
+    import select
+    child=subprocess.Popen(['/usr/bin/osascript','-l','JavaScript','-e',REOPEN_WORKBUDDY_JS,str(pid)],
+                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=sys.stdout,
+                           close_fds=True,start_new_session=True)
+    try:
+        with child.stdout as ready:
+            if not select.select([ready],[],[],5)[0] or ready.readline()!=b'READY\n':
+                raise RestartError('REOPEN_OBSERVER_NOT_READY')
+        if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
+        with child.stdin as grant:
+            grant.write(b'GO')
+        log('普通重启进程就绪 PID='+str(child.pid)+'，已交接旧实例 PID='+str(pid))
+    except BaseException:
+        child.stdin.close()
+        if child.poll() is None:child.terminate()
+        child.wait(timeout=5)
+        raise
+
+def perform_restart(request,managed=False,restart_only=False):
     wait_for_turn(request)
     if request['session_id'] and request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
     verify_trust()
@@ -413,6 +470,10 @@ def perform_restart(request,managed=False):
                              "AND status IN ('working','planning','pending') LIMIT 1",(request['session_id'],)).fetchone()
         if other:raise RestartError('OTHER_ACTIVE_SESSIONS')
         if app_pids()!=[request['old_pid']]:raise RestartError('TURN_APP_CHANGED')
+        if restart_only:
+            log('轮次完成、信任复核通过，正在交接普通重启 PID='+str(request['old_pid']))
+            restart_without_message(request['old_pid'])
+            return
         log('轮次完成、信任复核通过，正在请求原实例正常退出')
         os.kill(request['old_pid'],signal.SIGTERM)
     else:
@@ -442,11 +503,15 @@ def worker():
 def launch(args):
     """验证当前任务后生成纯 Python 后台文件；返回 PID 仅说明成功创建子进程。"""
     if not args.require_existing_trust:raise RestartError('EXISTING_TRUST_PROTOCOL_REQUIRED')
-    message=json.loads(Path(args.message_file).read_text())['message'] if args.message_file else args.message
-    if not isinstance(message,str) or not message.strip():raise RestartError('EMPTY_MESSAGE')
+    restart_only=getattr(args,'mode','install')=='restart-only'
+    message=None
+    if not restart_only:
+        message=json.loads(Path(args.message_file).read_text())['message'] if args.message_file else args.message
+        if not isinstance(message,str) or not message.strip():raise RestartError('EMPTY_MESSAGE')
     sid=os.environ.get('CODEBUDDY_SESSION_ID','')
     turn_id=''
     managed=getattr(args,'host_managed',False)
+    if restart_only and not managed:raise RestartError('HOST_TASK_REQUIRED')
     if managed and not args.wait_for_turn:raise RestartError('TURN_CONTEXT_REQUIRED')
     if sid or args.wait_for_turn:
         with turn_file(sid).open('rb') as stream:
@@ -468,12 +533,12 @@ def launch(args):
         with os.fdopen(os.open(LOG,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as output,redirect_stdout(output):
             log('宿主后台任务开始')
             try:
-                perform_restart(request,managed=True)
+                perform_restart(request,managed=True,restart_only=restart_only)
             except RestartError as error:
                 log(str(error));raise
             except OSError as error:
                 log('宿主后台重启失败：'+type(error).__name__);raise
-            log('流程结束')
+            if not restart_only:log('流程结束')
         return
     source=Path(os.environ['WB_RESTART_SOURCE']).read_text()
     source=source.split("<<'WB_RESTART_PY'\n",1)[1].rsplit('\nWB_RESTART_PY',1)[0]
@@ -496,7 +561,7 @@ def launch(args):
 def main():
     if sys.argv[1:]==['--worker']:worker();return
     parser=argparse.ArgumentParser(description='独立 Python 后台重启 WorkBuddy')
-    parser.add_argument('mode',choices=['install','help'],nargs='?',default='help')
+    parser.add_argument('mode',choices=['install','restart-only','help'],nargs='?',default='help')
     parser.add_argument('--server',choices=['openagent'],default='openagent')
     parser.add_argument('--message-file')
     parser.add_argument('--message',default=DEFAULT_MESSAGE)

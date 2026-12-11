@@ -205,6 +205,8 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 
 原生 Bash 返回后台任务 ID 才表示已安排；不支持后台任务时使用手动模板。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。客户端退出时可能一并结束后台任务；窗口没有重新打开时，请从“应用程序”打开 WorkBuddy，再核对启动消息。
 
+仅需重启客户端时，第二次 Bash 调用使用同一脚本，参数为 `restart-only --host-managed --require-existing-trust --wait-for-turn`。此模式在宿主内复核信任，检查其他活跃任务，确认独立进程已开始观察旧实例后请求正常退出。独立进程限时等待旧实例退出，再通过 macOS 打开 WorkBuddy。此模式不读取或发送启动消息。
+
 ### Windows：预检、编辑、准备、安排
 
 沿用文首原生 PowerShell 参数。来源变量、下载 URL、JSON 来源 URL 和 `-Source` 必须一致。路径单引号按 `'` → `''` 转义。

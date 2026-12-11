@@ -197,7 +197,9 @@ Require exit success, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Reuse this run'
 "<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
 ```
 
-Require a Bash task ID; otherwise use manual fallback for confirmed non-delivery. Respect other active sessions and quit prompts. Quitting can stop the job.
+Require a Bash task ID. Respect active sessions and quit prompts. On confirmed non-delivery, use manual fallback.
+
+Restart only (no message): replace the arguments with `restart-only --host-managed --require-existing-trust --wait-for-turn`.
 
 ### Windows
 
