@@ -5,7 +5,7 @@ export WB_RESTART_SOURCE="$0"
 exec python3 - "$@" <<'WB_RESTART_PY'
 """WorkBuddy 独立 Python 后台：等待完成、退出、直接调试启动及原 CDP 发送。"""
 import argparse,base64,hashlib,json,os,plistlib,re,signal,socket,sqlite3,struct,subprocess,sys,time,urllib.request
-from contextlib import closing
+from contextlib import closing,redirect_stdout
 from pathlib import Path
 
 CONFIG=Path.home()/'.workbuddy'
@@ -402,25 +402,37 @@ def cleanup_request(*,preserve_error):
         if not preserve_error:raise RestartError(message) from None
         log(message)
 
+def perform_restart(request,managed=False):
+    wait_for_turn(request)
+    if request['session_id'] and request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
+    verify_trust()
+    exe=app_executable()
+    if managed:
+        with closing(sqlite3.connect((CONFIG/'workbuddy.db').as_uri()+'?mode=ro',uri=True)) as db:
+            other=db.execute("SELECT 1 FROM sessions WHERE id<>? AND deleted_at IS NULL "
+                             "AND status IN ('working','planning','pending') LIMIT 1",(request['session_id'],)).fetchone()
+        if other:raise RestartError('OTHER_ACTIVE_SESSIONS')
+        if app_pids()!=[request['old_pid']]:raise RestartError('TURN_APP_CHANGED')
+        log('轮次完成、信任复核通过，正在请求原实例正常退出')
+        os.kill(request['old_pid'],signal.SIGTERM)
+    else:
+        quit_app()
+    for _ in range(80):
+        if not request['old_pid'] or not alive(request['old_pid']):break
+        time.sleep(.5)
+    time.sleep(2)
+    if request['old_pid'] and alive(request['old_pid']):raise RestartError('OLD_PROCESS_STILL_ALIVE')
+    log('旧实例已退出')
+    start_app(exe)
+    send_message(request)
+
 def worker():
     """独立会话后台忽略 SIGHUP，异常清理正文；不改变或解除宿主权限。"""
     signal.signal(signal.SIGHUP,signal.SIG_IGN)
     try:
         request=json.loads(REQUEST.read_text())
         log('Python 后台开始 PID='+str(os.getpid()))
-        wait_for_turn(request)
-        if request['session_id'] and request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
-        verify_trust()
-        exe=app_executable()
-        quit_app()
-        for _ in range(80):
-            if not request['old_pid'] or not alive(request['old_pid']):break
-            time.sleep(.5)
-        time.sleep(2)
-        if request['old_pid'] and alive(request['old_pid']):raise RestartError('OLD_PROCESS_STILL_ALIVE')
-        log('旧实例已退出')
-        start_app(exe)
-        send_message(request)
+        perform_restart(request)
     except BaseException:
         cleanup_request(preserve_error=True)
         raise
@@ -434,6 +446,8 @@ def launch(args):
     if not isinstance(message,str) or not message.strip():raise RestartError('EMPTY_MESSAGE')
     sid=os.environ.get('CODEBUDDY_SESSION_ID','')
     turn_id=''
+    managed=getattr(args,'host_managed',False)
+    if managed and not args.wait_for_turn:raise RestartError('TURN_CONTEXT_REQUIRED')
     if sid or args.wait_for_turn:
         with turn_file(sid).open('rb') as stream:
             turn_id,reason,complete_line=read_turn(stream,sid)
@@ -447,6 +461,20 @@ def launch(args):
     for directory in (CONFIG,LOG.parent):
         if not directory.is_dir():directory.mkdir(parents=True,exist_ok=True)
     verify_trust();log('已核验当前 OpenAgent 配置的已有信任')
+    if managed:
+        # WorkBuddy 的原生后台 Bash 任务持有本次审批，整个等待与复核在同一次调用中执行。
+        request={'message':message,'session_id':sid,'old_pid':old}
+        os.environ['WB_RESTART_TURN_ID']=turn_id
+        with os.fdopen(os.open(LOG,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as output,redirect_stdout(output):
+            log('宿主后台任务开始')
+            try:
+                perform_restart(request,managed=True)
+            except RestartError as error:
+                log(str(error));raise
+            except OSError as error:
+                log('宿主后台重启失败：'+type(error).__name__);raise
+            log('流程结束')
+        return
     source=Path(os.environ['WB_RESTART_SOURCE']).read_text()
     source=source.split("<<'WB_RESTART_PY'\n",1)[1].rsplit('\nWB_RESTART_PY',1)[0]
     write_private(WORKER,source)
@@ -473,6 +501,7 @@ def main():
     parser.add_argument('--message-file')
     parser.add_argument('--message',default=DEFAULT_MESSAGE)
     parser.add_argument('--wait-for-turn',action='store_true')
+    parser.add_argument('--host-managed',action='store_true',help='在宿主原生后台 Bash 调用内等待并重启')
     parser.add_argument('--require-existing-trust',action='store_true',help='要求已有固定来源信任，不自动读取 MCP 或登记信任')
     args=parser.parse_args()
     if args.mode=='help':parser.print_help();return

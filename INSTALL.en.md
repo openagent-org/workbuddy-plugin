@@ -173,7 +173,7 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 
 ### macOS
 
-Use two foreground Bash calls in the default sandbox (timeout=120000). After marketplace sync, skip reinstall only if the current rel commit passes the user registration, enablement and file checks. On an explicit install, accept only exit 0 with a sole lock-held failure and a verified target commit. Stop on denial or any other failure.
+Bash, default sandbox, timeout=120000: prepare with run_in_background=false; restart with run_in_background=true. Skip reinstall only for a verified current rel user install. Accept a lock warning only on exit 0 with no other failure and a verified target commit. Stop on denial or failure.
 
 仅用户明确要求恢复、上次未安排重启且未尝试发送时，在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。保持默认沙箱，不设置 `dangerouslyDisableSandbox`，不调用 CLI。用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启；失败即停止，不切回安装模式。此恢复不证明空环境安装或更新到最新版本。临时文件逐个清理，不使用 `rmdir`。
 
@@ -194,10 +194,10 @@ Use two foreground Bash calls in the default sandbox (timeout=120000). After mar
 Require exit success, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Reuse this run's path and JSON. Second call: exactly the command below; keep `openagent-workbuddy-restart.sh` and all arguments, with no wrapper or `sh` prefix.
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
 ```
 
-Success plus a background PID confirms scheduling. Restart may interrupt other tasks.
+Require a Bash task ID; otherwise use manual fallback for confirmed non-delivery. Respect other active sessions and quit prompts. Quitting can stop the job.
 
 ### Windows
 
@@ -270,7 +270,7 @@ OpenAgent installation and configuration are complete.
 WorkBuddy will restart after the current task completes and will send the startup message automatically.
 ```
 
-End immediately; no claim of restart/delivery success. If cancelled, do not report or send again.
+macOS line 2: “Restart scheduled. If WorkBuddy closes without reopening, open it from Applications and check the new task.” End immediately; verify delivery later. If cancelled, do not report or send again.
 
 Configuration complete; automation unavailable; sending unattempted:
 
