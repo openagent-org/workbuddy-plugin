@@ -4,6 +4,7 @@ set -eu
 
 install_source=''
 message_file=''
+verify_only=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --source)
@@ -14,6 +15,9 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || exit 2
       message_file=$2
       shift 2 ;;
+    --verify-only)
+      verify_only='--verify-only'
+      shift ;;
     *) printf '未知参数\n' >&2; exit 2 ;;
   esac
 done
@@ -28,18 +32,20 @@ case "$message_file" in
 esac
 
 chmod 600 "$message_file"
-restart_dir="$(mktemp -d "$HOME/.workbuddy/.openagent-restart.XXXXXX")"
-trap 'rm -f -- "$restart_dir/setup.py" "$restart_dir/openagent-workbuddy-restart.sh"; rmdir -- "$restart_dir"' EXIT
+setup="$(mktemp "$HOME/.workbuddy/.openagent-setup.XXXXXX")"
+restart_download=''
+trap 'rm -f -- "$setup"; if [ -n "$restart_download" ]; then rm -f -- "$restart_download"; fi' EXIT
 curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
   "$install_base/scripts/openagent-workbuddy-setup.py" \
-  -o "$restart_dir/setup.py"
-python3 "$restart_dir/setup.py" --source "$install_source"
+  -o "$setup"
+python3 "$setup" --source "$install_source" ${verify_only:+"$verify_only"}
+restart_download="$(mktemp "$HOME/.workbuddy/.openagent-restart.XXXXXX")"
 curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
   "$install_base/scripts/openagent-workbuddy-restart.sh" \
-  -o "$restart_dir/openagent-workbuddy-restart.sh"
-sh -n "$restart_dir/openagent-workbuddy-restart.sh"
-chmod 700 "$restart_dir/openagent-workbuddy-restart.sh"
+  -o "$restart_download"
+sh -n "$restart_download"
+chmod 700 "$restart_download"
 restart_script="$HOME/.workbuddy/openagent-workbuddy-restart.sh"
 test ! -L "$restart_script" && test ! -d "$restart_script"
-mv -f "$restart_dir/openagent-workbuddy-restart.sh" "$restart_script"
+mv -f "$restart_download" "$restart_script"
 printf 'RESTART_SCRIPT_READY=%s\n' "$restart_script"

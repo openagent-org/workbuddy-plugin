@@ -181,6 +181,26 @@ def native_cli():
     raise SystemExit('未找到 WorkBuddy 内置或 PATH 中的 codebuddy CLI；插件未同步，未安排重启')
 
 
+def native_failure_reason(output):
+    """仅输出固定诊断，原始 CLI 输出可能含路径、凭据及用户配置。"""
+    # 优先使用本次管理命令的失败回执，避免把启动阶段的旁路警告当作根因。
+    failures = [line for line in output.splitlines()
+                if re.search(r'Failed to (?:add marketplace|install plugin\(s\)):', line)]
+    if failures:
+        output = failures[-1]
+    if '[safe-delete] broker denied delete:' in output:
+        if '.settings.json.workbuddy.lock' in output:
+            return 'SETTINGS_LOCK_DELETE_DENIED：宿主安全删除机制拒绝清理用户设置锁目录；请检查沙箱日志中的 EISDIR，不要删除锁或关闭保护'
+        return 'SAFE_DELETE_DENIED：宿主安全删除机制拒绝操作；请检查宿主沙箱日志，不要关闭保护'
+    if 'Lock file is already being held' in output:
+        return 'PLUGIN_LOCK_HELD：宿主锁被占用；请核对持锁进程和此前的锁清理错误，不要直接删除锁'
+    if 'Plugin authority changed' in output:
+        return 'PLUGIN_AUTHORITY_CHANGED：宿主报告插件管理上下文已变化；请检查同一安装进程的日志'
+    if re.search(r'(?:not found in marketplace|Marketplace .* is not ready)', output):
+        return 'MARKETPLACE_NOT_READY：宿主未找到所需市场或插件；请核对市场来源和插件登记'
+    return 'CLI_FAILED：CLI 未提供可安全识别的原因；请按失败阶段和本次时间核对 WorkBuddy 插件管理日志'
+
+
 def sync_plugins(deadline):
     """显式管理固定的官方市场和用户级插件；宿主负责下载、并发锁及登记。"""
     registry = root / 'plugins/known_marketplaces.json'
@@ -212,12 +232,15 @@ def sync_plugins(deadline):
         try:
             result = subprocess.run(arguments, cwd=root.parent, env=environment, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=remaining)
-        except (OSError, subprocess.SubprocessError):
-            raise SystemExit(name + '异常或超时，状态未确认；未安排重启，请先检查宿主安装状态') from None
+        except subprocess.TimeoutExpired:
+            raise SystemExit(name + '超时（CLI_TIMEOUT；CLI 退出码未知），状态未确认；未安排重启，请先检查宿主安装状态') from None
+        except OSError as error:
+            raise SystemExit(name + f'无法启动（CLI_START_FAILED；errno={error.errno}）；未安排重启，请检查 CLI 路径和执行权限') from None
         output = result.stdout + '\n' + result.stderr
         # CLI 某些错误仍返回 0；原始输出可能含本机配置，不直接回显。
         if result.returncode or re.search(r'Failed to (?:add marketplace|install plugin\(s\)):', output):
-            raise SystemExit(name + '失败；未安排重启，请检查 WorkBuddy 插件管理日志')
+            raise SystemExit(name + f'失败（CLI 退出码 {result.returncode}；' + native_failure_reason(output)
+                             + '）；未安排重启。退出码为 0 也可能包含安装失败回执，不代表安装成功')
         if name == '发布分支核验' and 'ref: refs/heads/rel\tHEAD' not in result.stdout.splitlines():
             raise SystemExit('官方插件仓库默认分支不是 rel；停止同步')
     print('PLUGIN_SYNCED')

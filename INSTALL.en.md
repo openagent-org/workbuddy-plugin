@@ -144,7 +144,9 @@ New markets: `autoUpdate: true` (also Windows JSON). Keep existing values/absenc
 
 Includes five Skills. macOS preparation sets user settings/project exclusions; no separate edit. Confirm `CODEBUDDY_PROJECT_DIR` (default: cwd) is the task project root.
 
-After configuration, setup uses WorkBuddy's bundled/PATH codebuddy CLI to add the selected official market and install the user plugin. It verifies default branch `rel`; sync and source/registration/file/dependency integrity checks share 60 seconds. CLI failure/timeout stops without replay. `PLUGIN_READY` confirms files/registration, not tool loading. Do not automatically rerun the preparation command or schedule restart after failure/timeout; no cache clearing/manual Skill copies. Only an explicit user request to resume permits recovery, with restart unscheduled and sending unattempted.
+setup 用宿主内置或 PATH 中的 codebuddy CLI 添加所选官方市场并安装用户级插件，先核对官方默认分支 rel；同步及来源、登记、文件、依赖核验共用 60 秒。失败或超时即停止，不清缓存或复制 Skills。`PLUGIN_READY` 仅表示文件和登记就绪。Do not automatically rerun the preparation command or schedule restart after failure/timeout. Only an explicit user request to resume permits recovery, with restart unscheduled and sending unattempted.
+
+失败回执提供阶段、真实退出码和脱敏诊断；退出码 0 不代表成功。锁清理被拒时查同次 EISDIR，锁占用查持锁进程，市场异常查来源和登记；其余按本次阶段、时间查日志。不回显原始日志，不以无关警告代替根因，不删锁或关闭保护。
 
 Agent selection requires the user's request, never examples/attachments/quotes. Without `agent_id`:
 
@@ -170,6 +172,8 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 ### macOS
 
 Use two separate Bash calls (`run_in_background=false`, `timeout=120000`); never combine. Preparation: set `dangerouslyDisableSandbox=true` under step 4's approval/stop rules; no rerun. Restart: keep the command and approval flow, without this flag.
+
+仅用户明确要求恢复、上次未安排重启且未尝试发送时，在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。保持默认沙箱，不设置 `dangerouslyDisableSandbox`，不调用 CLI。用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启；失败即停止，不切回安装模式。此恢复不证明空环境安装或更新到最新版本。临时文件逐个清理，不使用 `rmdir`。
 
 ```bash
 (
