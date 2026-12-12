@@ -179,7 +179,7 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 
 ### macOS
 
-使用两次独立 Bash 工具调用，准备调用设 `run_in_background=false`，重启调用设 `run_in_background=true`，两次均设 `timeout=120000`，不得合并。保留默认沙箱和原生审批。市场同步后若目标 rel 提交已经通过用户级登记、启用和文件核验，直接准备重启。其余情况继续原生安装。仅当 CLI 退出 0 且唯一失败回执为锁占用、目标提交完整性复核通过时，记录告警后继续。拒绝、其他失败或复核失败均停止。
+使用两次独立 Bash 工具调用，准备和安装重启交接均设 `run_in_background=false`，两次均设 `timeout=120000`，不得合并。保留默认沙箱和原生审批。市场同步后若目标 rel 提交已经通过用户级登记、启用和文件核验，直接准备重启。其余情况继续原生安装。仅当 CLI 退出 0 且唯一失败回执为锁占用、目标提交完整性复核通过时，记录告警后继续。拒绝、其他失败或复核失败均停止。
 
 用户明确要求恢复，且上次未安排重启、未尝试发送时，可以在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。此模式保持默认沙箱，不设置 `dangerouslyDisableSandbox`；只核验现有安装，不调用 CLI 添加市场或安装插件；用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启脚本。任何核验失败都停止，不自动改回安装模式。此路径用于恢复“文件和登记已落盘，但 CLI 最后报错”的安装，不代表从空环境安装成功或更新到最新版本。准备过程使用独立临时文件并逐个清理，不创建需要 `rmdir` 的临时目录。
 
@@ -200,10 +200,10 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 须退出成功并返回 `PLUGIN_READY`、`RESTART_SCRIPT_READY`。使用本次脚本路径和同一消息 JSON。第二次只执行下方命令，不加包装或 `sh` 前缀，保留 `openagent-workbuddy-restart.sh` 文件名及全部参数。
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --require-existing-trust --wait-for-turn --message-file "<完整启动消息JSON绝对路径>"
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<完整启动消息JSON绝对路径>"
 ```
 
-原生 Bash 返回后台任务 ID 才表示已安排，此时直接输出“完成报告”中的 macOS 两行文案并结束安装轮次。独立脚本等待本次后台任务及其完成通知处理完毕，复核会话空闲后再请求正常退出。90 秒内无法确认时保留窗口。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。宿主在交接前复核信任。旧实例退出后，独立脚本重新打开 WorkBuddy，通过应用链接将完整启动消息预填到新任务输入框，等待用户点击发送。每次只投递一次草稿。此步骤无需 CDP，也不启用 Browser Use。交接失败时保留原窗口。
+前台命令成功返回 `DRAFT_RESTART_SCHEDULED` 才表示已安排。立即用 macOS 两行完成报告结束当前轮次。独立脚本等待这条回复的轮次正常结束，复核会话空闲后再请求正常退出。90 秒内无法确认时保留窗口。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。宿主在交接前复核信任。旧实例退出后，独立脚本重新打开 WorkBuddy，等待本次主窗口启动完成后，通过任务草稿链接将完整启动消息预填到新任务输入框，等待用户点击发送。每次只投递一次草稿。此步骤无需 CDP，也不启用 Browser Use。交接失败时保留原窗口。
 
 仅需重启客户端时，第二次 Bash 调用设置 `run_in_background=true` 并使用同一脚本，参数为 `restart-only --host-managed --require-existing-trust --wait-for-turn`。此模式在宿主内复核信任，检查其他活跃任务，确认独立进程已开始观察旧实例后请求正常退出。独立进程限时等待旧实例退出，再通过 macOS 打开 WorkBuddy。此模式不读取或发送启动消息。
 

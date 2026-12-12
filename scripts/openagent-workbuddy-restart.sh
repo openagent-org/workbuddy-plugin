@@ -105,7 +105,7 @@ def read_turn(stream,sid,request_id='',reason=None):
         elif kind=='acp-terminal-state' and request_id and row.get('requestId')==request_id:
             reason='error' if row.get('error') is not None else row.get('stopReason') or 'unknown'
 
-def wait_for_turn(request):
+def wait_for_turn(request,*,deadline=None):
     sid=request['session_id']
     if not sid:return
     expected=os.environ.get('WB_RESTART_TURN_ID')
@@ -114,7 +114,7 @@ def wait_for_turn(request):
     path=turn_file(sid)
     with path.open('rb') as stream:
         request_id,reason='',None
-        while True:
+        while deadline is None or time.monotonic()<deadline:
             if request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
             verify_session(sid)
             info=path.stat()
@@ -123,9 +123,10 @@ def wait_for_turn(request):
             request_id,reason,complete_line=read_turn(stream,sid,request_id,reason)
             if request_id!=expected:raise RestartError('TURN_CHANGED')
             if reason is not None and complete_line:
-                if reason=='end_turn':return
+                if reason=='end_turn':return path,info
                 raise RestartError('TURN_NOT_COMPLETED')
             time.sleep(1)
+    raise RestartError('TURN_NOT_COMPLETED')
 
 def app_executable():
     with (APP/'Contents/Info.plist').open('rb') as f:name=plistlib.load(f)['CFBundleExecutable']
@@ -526,7 +527,10 @@ def install_worker(pid):
     request=json.loads(wire[:-4])
     if request['old_pid']!=pid or request['session_id']!=os.environ.get('CODEBUDDY_SESSION_ID'):
         raise RestartError('TURN_APP_CHANGED')
-    path,observed=wait_for_install_notification(request)
+    if request.get('foreground_handoff'):
+        path,observed=wait_for_turn(request,deadline=time.monotonic()+90)
+    else:
+        path,observed=wait_for_install_notification(request)
     # end_turn 先于状态落盘；宿主会将空闲会话保存为 active 或 completed。
     with closing(sqlite3.connect((CONFIG/'workbuddy.db').as_uri()+'?mode=ro',uri=True)) as db:
         for _ in range(40):
@@ -556,7 +560,8 @@ def check_other_sessions(sid):
     if other:raise RestartError('OTHER_ACTIVE_SESSIONS')
 
 def perform_restart(request,managed=False,restart_only=False):
-    wait_for_turn(request)
+    if not request.get('foreground_handoff'):
+        wait_for_turn(request)
     if request['session_id'] and request['old_pid'] not in app_pids():raise RestartError('TURN_APP_CHANGED')
     exe=app_executable()
     if managed:
@@ -587,26 +592,42 @@ def launch_install_app(*,prefill_only=False):
         time.sleep(.25)
     raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
 
+def wait_for_draft_window(pid,started_at):
+    """等本次新进程完成主窗口初始化，期间不投递链接。"""
+    deadline=time.monotonic()+45
+    while time.monotonic()<deadline:
+        if not alive(pid):raise RestartError('REOPENED_PROCESS_EXITED')
+        for day in {time.strftime('%Y-%m-%d',time.localtime(started_at)),time.strftime('%Y-%m-%d')}:
+            for path in (CONFIG/'logs/startup'/day).glob(f'{pid}-??????.log'):
+                try:
+                    if path.stat().st_mtime>=started_at and b'bootstrap complete - STARTUP COMPLETE' in path.read_bytes():
+                        return
+                except FileNotFoundError:continue
+        time.sleep(.25)
+    raise RestartError('DRAFT_WINDOW_NOT_READY：等待本次 WorkBuddy 主窗口就绪超时，未投递草稿。')
+
 def prefill_message(pid,message):
     """向已重启的 WorkBuddy 投递一次新任务草稿。链接经 stdin 传递。"""
     from urllib.parse import urlencode
     blocks=json.dumps([{'type':'text','text':message}],ensure_ascii=False)
-    url='workbuddy://conversation/open?'+urlencode({'sidebarUrl':'about:blank','promptContentBlocks':blocks})
+    url='workbuddy://task?'+urlencode({'action':'start','promptContentBlocks':blocks})
     script=r"""
 ObjC.import('AppKit')
 function run(args) {
     const workspace = $.NSWorkspace.sharedWorkspace
-    const app = workspace.URLForApplicationWithBundleIdentifier(args[1])
-    if (app.isNil() || ObjC.unwrap(app.path) !== args[0]) throw Error('TURN_APP_CHANGED')
     const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
     const url = $.NSURL.URLWithString($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding))
-    if (!workspace.openURLsWithAppBundleIdentifierOptionsAdditionalEventParamDescriptorLaunchIdentifiers(
-        [url], args[1], $.NSWorkspaceLaunchWithoutAddingToRecents, null, null)) throw Error('DRAFT_OPEN_FAILED')
+    const app = workspace.URLForApplicationToOpenURL(url)
+    if (app.isNil() || ObjC.unwrap(app.path) !== args[0]) throw Error('DRAFT_HANDLER_MISMATCH')
+    if (!workspace.openURL(url)) throw Error('DRAFT_URL_REJECTED')
 }"""
     if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
-    result=subprocess.run(['/usr/bin/osascript','-l','JavaScript','-e',script,str(APP),BUNDLE],
+    result=subprocess.run(['/usr/bin/osascript','-l','JavaScript','-e',script,str(APP)],
                           input=url.encode('ascii'),capture_output=True,timeout=30)
-    if result.returncode:raise RestartError('DRAFT_OPEN_FAILED：请在新任务中检查启动消息。')
+    if result.returncode:
+        error=re.search(rb'DRAFT_HANDLER_MISMATCH|DRAFT_URL_REJECTED|\(-?\d+\)',result.stderr or b'')
+        reason=error[0].decode() if error else 'osascript exit '+str(result.returncode)
+        raise RestartError('DRAFT_OPEN_FAILED：'+reason+'，请检查新任务输入框。')
     log('已向 WorkBuddy 投递新任务草稿，请检查输入框并手动发送')
 
 def reopen_and_send(request,exe,confirm_instance=False):
@@ -619,6 +640,7 @@ def reopen_and_send(request,exe,confirm_instance=False):
     if confirm_instance:
         if any(alive(p) for p in app_pids()):raise RestartError('TURN_APP_CHANGED')
         prefill_only=request.get('prefill_only',False)
+        started_at=time.time()
         pid=launch_install_app(prefill_only=prefill_only)
         log('macOS 已启动 WorkBuddy PID='+str(pid))
         for _ in range(80):
@@ -627,6 +649,7 @@ def reopen_and_send(request,exe,confirm_instance=False):
             time.sleep(.25)
         else:raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
         if prefill_only:
+            wait_for_draft_window(pid,started_at)
             prefill_message(pid,request['message'])
             return
     else:
@@ -658,6 +681,8 @@ def launch(args):
     turn_id=''
     managed=getattr(args,'host_managed',False)
     prefill_only=getattr(args,'prefill_only',False)
+    foreground=getattr(args,'foreground_handoff',False)
+    if foreground and not prefill_only:raise RestartError('FOREGROUND_HANDOFF_REQUIRES_PREFILL')
     if prefill_only and (not managed or restart_only):raise RestartError('PREFILL_REQUIRES_MANAGED_INSTALL')
     if restart_only and not managed:raise RestartError('HOST_TASK_REQUIRED')
     if managed and not args.wait_for_turn:raise RestartError('TURN_CONTEXT_REQUIRED')
@@ -677,6 +702,7 @@ def launch(args):
     if managed:
         request={'message':message,'session_id':sid,'old_pid':old}
         if prefill_only:request['prefill_only']=True
+        if foreground:request['foreground_handoff']=True
         os.environ['WB_RESTART_TURN_ID']=turn_id
         with os.fdopen(os.open(LOG,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as output,redirect_stdout(output):
             log('宿主重启任务开始')
@@ -686,6 +712,7 @@ def launch(args):
                 log(str(error));raise
             except OSError as error:
                 log('宿主后台重启失败：'+type(error).__name__);raise
+        if foreground:print('DRAFT_RESTART_SCHEDULED',flush=True)
         return
     source=Path(os.environ['WB_RESTART_SOURCE']).read_text()
     source=source.split("<<'WB_RESTART_PY'\n",1)[1].rsplit('\nWB_RESTART_PY',1)[0]
@@ -717,6 +744,7 @@ def main():
     parser.add_argument('--wait-for-turn',action='store_true')
     parser.add_argument('--host-managed',action='store_true',help='在宿主原生后台 Bash 调用内等待并重启')
     parser.add_argument('--prefill-only',action='store_true',help='重启后只预填新任务，由用户点击发送')
+    parser.add_argument('--foreground-handoff',action='store_true',help='前台交接草稿任务，由独立进程等待安装回复结束')
     parser.add_argument('--require-existing-trust',action='store_true',help='要求已有固定来源信任，不自动读取 MCP 或登记信任')
     args=parser.parse_args()
     if args.mode=='help':parser.print_help();return

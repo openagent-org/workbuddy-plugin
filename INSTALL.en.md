@@ -173,7 +173,7 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 
 ### macOS
 
-Bash, default sandbox, timeout=120000: prepare with run_in_background=false; restart with run_in_background=true. Skip reinstall only for a verified current rel user install. Accept a lock warning only on exit 0 with no other failure and a verified target commit. Stop on denial or failure.
+Two foreground Bash calls: default sandbox, timeout=120000, run_in_background=false. Skip reinstall only for a verified current rel user install. Accept a lock warning only on exit 0 with no other failure and a verified target commit. Stop on denial or failure.
 
 仅用户明确要求恢复、上次未安排重启且未尝试发送时，在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。保持默认沙箱，不设置 `dangerouslyDisableSandbox`，不调用 CLI。用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启；失败即停止，不切回安装模式。此恢复不证明空环境安装或更新到最新版本。临时文件逐个清理，不使用 `rmdir`。
 
@@ -194,10 +194,10 @@ Bash, default sandbox, timeout=120000: prepare with run_in_background=false; res
 Require exit 0, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Use this run’s `openagent-workbuddy-restart.sh` and JSON exactly as below, without a wrapper.
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
 ```
 
-On the Bash task ID, give the macOS report and end. After the notice, the worker restarts WorkBuddy and opens the full draft once. The user clicks Send. No CDP or Browser Use setup.
+On success with `DRAFT_RESTART_SCHEDULED`, end with the macOS report. The worker waits for end_turn, restarts, waits for the window, then opens one draft for manual sending.
 
 Restart only (run_in_background=true): replace the arguments with `restart-only --host-managed --require-existing-trust --wait-for-turn`.
 
