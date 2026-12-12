@@ -735,6 +735,11 @@ class Snapshot:
             return [element(value,i) for i in range(count(value))]
         return value
 
+def enable_tree(app):
+    # Electron 冷启动时可能只暴露原生窗口。仅请求当前应用提供控件树，不申请系统权限。
+    set_attr=native(ax,'AXUIElementSetAttributeValue',I,P,P,P)
+    return set_attr(app,key('AXManualAccessibility'),P.in_dll(cf,'kCFBooleanTrue'))
+
 def inspect(app,attr,expected):
     if not attr(app,'AXFrontmost'): return 'NOT_FRONT',None
     win=attr(app,'AXFocusedWindow')
@@ -756,6 +761,7 @@ def inspect(app,attr,expected):
             if label in ('新建任务','New task','New Task') and (attr(item,'AXSelected') or attr(item,'AXValue')==1):tabs.append(item)
         pending.extend(attr(item,'AXChildren') or [])
     if pending:return 'TREE_LIMIT',None
+    if not (tabs or homes or inputs or buttons):return 'TREE_NOT_READY',None
     if len(tabs)!=1 and not (not tabs and len(homes)==1):return 'HOME',None
     if len(inputs)!=1 or len(buttons)!=1:return 'CONTROLS',None
     box=inputs[0]
@@ -771,6 +777,15 @@ def run_once(pid,expected):
     try:
         if timeout(app,0.4):return 'AX_SKIP_TIMEOUT'
         status,first=inspect(app,snapshot.attr,expected)
+        if status=='TREE_NOT_READY':
+            if enable_tree(app):return 'AX_SKIP_TREE_UNAVAILABLE'
+            print('AX_TREE_REQUESTED',flush=True)
+            # 只在页面控件尚未出现时等待。禁止重放草稿、点击或改用键盘。
+            for _ in range(12):
+                snapshot.clear()
+                time.sleep(0.25)
+                status,first=inspect(app,snapshot.attr,expected)
+                if status!='TREE_NOT_READY':break
         if not first:return 'AX_SKIP_'+status
         time.sleep(0.25)
         status,last=inspect(app,snapshot.attr,expected)
@@ -804,6 +819,9 @@ def send_guide_once(pid,request):
     except (OSError,subprocess.SubprocessError):
         return 'AX_PRESS_UNKNOWN'
     status=result.stdout.strip()
+    if status.startswith(b'AX_TREE_REQUESTED\n'):
+        log('AX_TREE_REQUESTED')
+        status=status.split(b'\n',1)[1]
     if result.returncode or not re.fullmatch(rb'AX_(?:PRESSED|NOT_TRUSTED|SKIP_[A-Z_]+)',status):
         return 'AX_PRESS_UNKNOWN'
     return status.decode('ascii')
