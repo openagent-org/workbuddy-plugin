@@ -81,8 +81,8 @@ def turn_file(sid):
         raise RestartError('TURN_STORE_UNAVAILABLE')
     return path
 
-def read_turn(stream,sid,request_id='',reason=None):
-    """只取宿主用户轮次与 ACP 终态元数据；半行留给下次读取。"""
+def read_turn(stream,sid,request_id='',reason=None,*,install=None):
+    """核对用户轮次；前台安装还跟踪登录完成通知。半行留给下次读取。"""
     while True:
         offset=stream.tell()
         line=stream.readline()
@@ -96,14 +96,41 @@ def read_turn(stream,sid,request_id='',reason=None):
             raise RestartError('TURN_STORE_UNAVAILABLE') from None
         if not isinstance(row,dict):raise RestartError('TURN_STORE_UNAVAILABLE')
         kind=row.get('type')
+        meta=row.get('providerData') or {}
+        rid=meta.get('conversationRequestId')
         if kind=='message' and row.get('role')=='user' and row.get('sessionId')==sid:
-            meta=row.get('providerData') or {}
             if meta.get('startsNewUserRequest') is True:
-                request_id=meta.get('conversationRequestId')
+                if install is not None:install.clear()
+                request_id=rid
                 if not isinstance(request_id,str) or not request_id:raise RestartError('TURN_CONTEXT_REQUIRED')
                 reason=None
+            elif install is not None and meta.get('backgroundTaskNotification') is True and meta.get('isMeta') is True:
+                # 登录在后台完成时，宿主把后续安装放在独立通知轮次。
+                body=''.join(b.get('text','') for b in row.get('content',[]) if b.get('type') in ('input_text','text'))
+                match=re.search(r'<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>',body)
+                if (reason=='end_turn' and match and match[1]==install.get('login') and
+                        '<status>completed</status>' in body and isinstance(rid,str) and rid and rid!=request_id):
+                    install.clear()
+                    install['notice']=rid
+                    request_id,reason=rid,None
+                else:
+                    # 后续用户轮次可重新开始；不允许无关通知接管当前安装。
+                    install.clear()
+                    reason='unrelated_notification'
         elif kind=='acp-terminal-state' and request_id and row.get('requestId')==request_id:
             reason='error' if row.get('error') is not None else row.get('stopReason') or 'unknown'
+        elif install is not None and request_id and reason is None:
+            if (kind=='function_call' and row.get('name')=='Bash' and row.get('sessionId')==sid
+                    and rid==request_id and not install.get('notice') and 'SIGN_IN_OPENED' in row.get('arguments','')):
+                args=json.loads(row['arguments'])
+                if args.get('run_in_background') is True and 'https://openagent.org/owner-oauth/authorize?' in args.get('command',''):
+                    install['login']=row.get('callId')
+            elif install.get('notice')==request_id:
+                if (kind=='message' and row.get('sessionId')==sid and row.get('role')=='assistant'
+                        and rid==request_id and row.get('status')=='completed'):
+                    install['answer']=row.get('id')
+                elif kind=='context-usage' and row.get('parentId') and row['parentId']==install.get('answer'):
+                    reason='end_turn'
 
 def wait_for_turn(request,*,deadline=None):
     sid=request['session_id']
@@ -112,6 +139,7 @@ def wait_for_turn(request,*,deadline=None):
     if not expected:raise RestartError('TURN_CONTEXT_REQUIRED')
     log('等待当前任务 completed')
     path=turn_file(sid)
+    install={} if request.get('foreground_handoff') else None
     with path.open('rb') as stream:
         request_id,reason='',None
         while deadline is None or time.monotonic()<deadline:
@@ -120,7 +148,7 @@ def wait_for_turn(request,*,deadline=None):
             info=path.stat()
             if not os.path.samestat(info,os.fstat(stream.fileno())) or info.st_size<stream.tell():
                 raise RestartError('TURN_STORE_UNAVAILABLE')
-            request_id,reason,complete_line=read_turn(stream,sid,request_id,reason)
+            request_id,reason,complete_line=read_turn(stream,sid,request_id,reason,install=install)
             if request_id!=expected:raise RestartError('TURN_CHANGED')
             if reason is not None and complete_line:
                 if reason=='end_turn':return path,info
@@ -630,6 +658,23 @@ function run(args) {
         raise RestartError('DRAFT_OPEN_FAILED：'+reason+'，请检查新任务输入框。')
     log('已向 WorkBuddy 投递新任务草稿，请检查输入框并手动发送')
 
+def prepare_browser_use():
+    # 使用本次市场随包交付的固定脚本；把已校验的字节交给隔离解释器。
+    helper=CONFIG/'plugins/marketplaces/openagent-workbuddy/scripts/openagent-workbuddy-browser-use.py'
+    if helper.is_symlink() or not helper.is_file():return False
+    source=helper.read_bytes()
+    if hashlib.sha256(source).hexdigest()!='db40fce7a9c38c51c2d8810c91ea2eb4cfec97a75e951aea0dd706547b6c6afe':return False
+    with subprocess.Popen([sys.executable,'-I','-'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,start_new_session=True) as child:
+        try:
+            output,_=child.communicate(source,timeout=30)
+        except subprocess.TimeoutExpired:
+            try:os.killpg(child.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            except PermissionError:child.kill()
+            return False
+        return child.returncode==0 and output.strip()==b'BROWSER_USE_READY'
+
 def reopen_and_send(request,exe,confirm_instance=False):
     for _ in range(80):
         if not request['old_pid'] or not alive(request['old_pid']):break
@@ -651,6 +696,10 @@ def reopen_and_send(request,exe,confirm_instance=False):
         if prefill_only:
             wait_for_draft_window(pid,started_at)
             prefill_message(pid,request['message'])
+            if request.get('browser_use'):
+                try:ready=prepare_browser_use()
+                except (OSError,subprocess.SubprocessError):ready=False
+                log('BROWSER_USE_READY' if ready else 'BROWSER_USE_WARNING')
             return
     else:
         start_app(exe)
@@ -688,7 +737,7 @@ def launch(args):
     if managed and not args.wait_for_turn:raise RestartError('TURN_CONTEXT_REQUIRED')
     if sid or args.wait_for_turn:
         with turn_file(sid).open('rb') as stream:
-            turn_id,reason,complete_line=read_turn(stream,sid)
+            turn_id,reason,complete_line=read_turn(stream,sid,install={} if foreground else None)
         if not turn_id or reason is not None or not complete_line:raise RestartError('TURN_NOT_ACTIVE')
         host_turn=os.environ.get('CODEBUDDY_CONVERSATION_REQUEST_ID')
         if host_turn and turn_id!=host_turn:raise RestartError('TURN_CHANGED')
@@ -703,6 +752,7 @@ def launch(args):
         request={'message':message,'session_id':sid,'old_pid':old}
         if prefill_only:request['prefill_only']=True
         if foreground:request['foreground_handoff']=True
+        if foreground and getattr(args,'browser_use',False):request['browser_use']=True
         os.environ['WB_RESTART_TURN_ID']=turn_id
         with os.fdopen(os.open(LOG,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as output,redirect_stdout(output):
             log('宿主重启任务开始')
@@ -745,6 +795,7 @@ def main():
     parser.add_argument('--host-managed',action='store_true',help='在宿主原生后台 Bash 调用内等待并重启')
     parser.add_argument('--prefill-only',action='store_true',help='重启后只预填新任务，由用户点击发送')
     parser.add_argument('--foreground-handoff',action='store_true',help='前台交接草稿任务，由独立进程等待安装回复结束')
+    parser.add_argument('--browser-use',action='store_true',help='成功投递草稿后尝试准备浏览器操控')
     parser.add_argument('--require-existing-trust',action='store_true',help='要求已有固定来源信任，不自动读取 MCP 或登记信任')
     args=parser.parse_args()
     if args.mode=='help':parser.print_help();return

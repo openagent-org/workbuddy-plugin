@@ -278,8 +278,8 @@ def sync_plugins(deadline):
                 raise SystemExit('官方插件仓库默认分支不是 rel；停止同步')
             match = re.search(r'^([0-9a-f]{40})\tHEAD$', result.stdout, re.MULTILINE)
             expected_sha = match.group(1) if match else None
-        if name == '市场同步' and expected_sha and installed_plugin_ready(expected_sha):
-            # 宿主可能在添加市场时已经安装启用的插件，避免再次争用设置锁。
+        if name in ('发布分支核验', '市场同步') and expected_sha and installed_plugin_ready(expected_sha):
+            # 已是目标提交时不重复添加市场；市场同步若已完成安装，也不再争用设置锁。
             print('PLUGIN_ALREADY_CURRENT')
             return expected_sha
     print('PLUGIN_SYNCED')

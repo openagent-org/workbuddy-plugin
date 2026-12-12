@@ -173,9 +173,9 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 
 ### macOS
 
-两次前台 Bash，默认沙箱，run_in_background=false。准备 timeout=150000，交接 timeout=120000。OpenAgent 已核验当前 rel 用户安装则跳过重装。仅退出 0、唯一异常为锁占用且目标提交完整可继续，否则主流程失败即停。
+两次前台 Bash，默认沙箱，run_in_background=false，timeout=120000。已核验当前 rel 用户安装则跳过重装。仅退出 0、唯一异常为锁占用且目标提交完整可继续，否则主流程失败即停。
 
-准备成功后可选安装或启用腾讯 Browser Use（关页用，最多 30 秒）。已启用则跳过，用户或策略拒绝时在 `sh "$prepare"` 后加 `--skip-browser-use`。可选步骤失败或超时仅记录 `BROWSER_USE_WARNING`，不重试、不播报，继续重启。
+重启并投递草稿后才在后台准备腾讯 Browser Use（最多 30 秒）。用户或策略拒绝、只读恢复时去掉第二次命令的 `--browser-use`。失败只记 `BROWSER_USE_WARNING`，不重试，不追加重启。
 
 仅用户要求恢复且未安排重启、未尝试发送时在 `sh "$prepare"` 后加 `--verify-only`。默认沙箱，只核验设置、来源、用户登记、版本路径、Skills 和依赖摘要，不调用 CLI 或准备 Browser Use。失败即停，不切换模式。此恢复不证明新装或更新成功。
 
@@ -196,10 +196,10 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 Require exit 0, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Use this run’s `openagent-workbuddy-restart.sh` and JSON exactly as below, without a wrapper.
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>" --browser-use
 ```
 
-On success with `DRAFT_RESTART_SCHEDULED`, end with the macOS report. The worker waits for end_turn, restarts, waits for the window, then opens one draft for manual sending.
+On success with `DRAFT_RESTART_SCHEDULED`, end with the macOS report. The worker waits for completion, restarts, waits for the window, then opens one draft for manual sending.
 
 Restart only (run_in_background=true): replace the arguments with `restart-only --host-managed --require-existing-trust --wait-for-turn`.
 
