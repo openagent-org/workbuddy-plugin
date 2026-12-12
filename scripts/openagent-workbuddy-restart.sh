@@ -487,6 +487,10 @@ def wait_for_install_notification(request):
                 if row.get('error') is not None or row.get('stopReason')!='end_turn':
                     raise RestartError('TURN_NOT_COMPLETED')
                 turn_completed=True
+            elif notification and kind=='acp-terminal-state' and row.get('requestId')==notification:
+                if row.get('error') is not None or row.get('stopReason')!='end_turn':
+                    raise RestartError('INSTALL_NOTIFICATION_NOT_FINISHED')
+                notice_completed=True
             elif kind=='function_call' and row.get('name')=='Bash' and rid==expected:
                 args=json.loads(row['arguments'])
                 if args.get('run_in_background') is True:
@@ -570,11 +574,11 @@ def perform_restart(request,managed=False,restart_only=False):
     quit_app()
     reopen_and_send(request,exe)
 
-def launch_install_app():
-    """按应用路径启动新实例，调试变量仅用于这次启动。"""
-    result=subprocess.run(['/usr/bin/open','-n','-a',str(APP),'--env',
-                           'WORKBUDDY_REMOTE_DEBUGGING_PORT='+str(PORT)],
-                          capture_output=True,timeout=30)
+def launch_install_app(*,prefill_only=False):
+    command=['/usr/bin/open','-n','-a',str(APP)]
+    if not prefill_only:
+        command.extend(['--env','WORKBUDDY_REMOTE_DEBUGGING_PORT='+str(PORT)])
+    result=subprocess.run(command,capture_output=True,timeout=30)
     if result.returncode:raise RestartError('APP_REOPEN_FAILED')
     for _ in range(80):
         pids=[pid for pid in app_pids() if alive(pid)]
@@ -582,6 +586,28 @@ def launch_install_app():
         if pids:return pids[0]
         time.sleep(.25)
     raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
+
+def prefill_message(pid,message):
+    """向已重启的 WorkBuddy 投递一次新任务草稿。链接经 stdin 传递。"""
+    from urllib.parse import urlencode
+    blocks=json.dumps([{'type':'text','text':message}],ensure_ascii=False)
+    url='workbuddy://conversation/open?'+urlencode({'sidebarUrl':'about:blank','promptContentBlocks':blocks})
+    script=r"""
+ObjC.import('AppKit')
+function run(args) {
+    const workspace = $.NSWorkspace.sharedWorkspace
+    const app = workspace.URLForApplicationWithBundleIdentifier(args[1])
+    if (app.isNil() || ObjC.unwrap(app.path) !== args[0]) throw Error('TURN_APP_CHANGED')
+    const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+    const url = $.NSURL.URLWithString($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding))
+    if (!workspace.openURLsWithAppBundleIdentifierOptionsAdditionalEventParamDescriptorLaunchIdentifiers(
+        [url], args[1], $.NSWorkspaceLaunchWithoutAddingToRecents, null, null)) throw Error('DRAFT_OPEN_FAILED')
+}"""
+    if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
+    result=subprocess.run(['/usr/bin/osascript','-l','JavaScript','-e',script,str(APP),BUNDLE],
+                          input=url.encode('ascii'),capture_output=True,timeout=30)
+    if result.returncode:raise RestartError('DRAFT_OPEN_FAILED：请在新任务中检查启动消息。')
+    log('已向 WorkBuddy 投递新任务草稿，请检查输入框并手动发送')
 
 def reopen_and_send(request,exe,confirm_instance=False):
     for _ in range(80):
@@ -592,13 +618,17 @@ def reopen_and_send(request,exe,confirm_instance=False):
     log('旧实例已退出')
     if confirm_instance:
         if any(alive(p) for p in app_pids()):raise RestartError('TURN_APP_CHANGED')
-        pid=launch_install_app()
+        prefill_only=request.get('prefill_only',False)
+        pid=launch_install_app(prefill_only=prefill_only)
         log('macOS 已启动 WorkBuddy PID='+str(pid))
         for _ in range(80):
             if not alive(pid):raise RestartError('REOPENED_PROCESS_EXITED')
             if app_pids()==[pid]:break
             time.sleep(.25)
         else:raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
+        if prefill_only:
+            prefill_message(pid,request['message'])
+            return
     else:
         start_app(exe)
     send_message(request)
@@ -627,6 +657,8 @@ def launch(args):
     sid=os.environ.get('CODEBUDDY_SESSION_ID','')
     turn_id=''
     managed=getattr(args,'host_managed',False)
+    prefill_only=getattr(args,'prefill_only',False)
+    if prefill_only and (not managed or restart_only):raise RestartError('PREFILL_REQUIRES_MANAGED_INSTALL')
     if restart_only and not managed:raise RestartError('HOST_TASK_REQUIRED')
     if managed and not args.wait_for_turn:raise RestartError('TURN_CONTEXT_REQUIRED')
     if sid or args.wait_for_turn:
@@ -644,6 +676,7 @@ def launch(args):
     verify_trust();log('已核验当前 OpenAgent 配置的已有信任')
     if managed:
         request={'message':message,'session_id':sid,'old_pid':old}
+        if prefill_only:request['prefill_only']=True
         os.environ['WB_RESTART_TURN_ID']=turn_id
         with os.fdopen(os.open(LOG,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as output,redirect_stdout(output):
             log('宿主重启任务开始')
@@ -683,6 +716,7 @@ def main():
     parser.add_argument('--message',default=DEFAULT_MESSAGE)
     parser.add_argument('--wait-for-turn',action='store_true')
     parser.add_argument('--host-managed',action='store_true',help='在宿主原生后台 Bash 调用内等待并重启')
+    parser.add_argument('--prefill-only',action='store_true',help='重启后只预填新任务，由用户点击发送')
     parser.add_argument('--require-existing-trust',action='store_true',help='要求已有固定来源信任，不自动读取 MCP 或登记信任')
     args=parser.parse_args()
     if args.mode=='help':parser.print_help();return

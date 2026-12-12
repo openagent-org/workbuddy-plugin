@@ -165,9 +165,9 @@ With `agent_id`, use the user's language and exact name/ID:
 
 No `sa_` prefix is required; placeholders are not defaults. Keep the Agent; append the request verbatim in a new paragraph. If absent, ask; no invented trial or installation links/instructions.
 
-## Restart and send once (restart_send)
+## Restart and startup message (restart_send)
 
-重启后后台安装、启用 Browser Use，不等待完成，立即继续发送消息。失败只记录提示，不重试。断开 CDP 后任务继续，退出或重载宿主不保证继续。就绪前工具可能不可用；卸载保留 Browser Use。
+Windows 重启后后台安装、启用 Browser Use，不等待完成，立即继续发送消息。失败只记录提示，不重试。断开 CDP 后任务继续，退出或重载宿主不保证继续。就绪前工具可能不可用；卸载保留 Browser Use。
 
 After step 4, follow your platform. `--require-existing-trust` checks, never grants trust. With a file tool, save the exact message as UTF-8 JSON `{"message":"..."}`; commands/logs get only its absolute path. Stop on denial, missing context, timeout or syntax/argument errors.
 
@@ -194,10 +194,10 @@ Bash, default sandbox, timeout=120000: prepare with run_in_background=false; res
 Require exit 0, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Use this run’s `openagent-workbuddy-restart.sh` and JSON exactly as below, without a wrapper.
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>"
 ```
 
-End on the Bash task ID. Quit after the completion notice. Send only if the reopened host reports OpenAgent trusted and enabled.
+On the Bash task ID, give the macOS report and end. After the notice, the worker restarts WorkBuddy and opens the full draft once. The user clicks Send. No CDP or Browser Use setup.
 
 Restart only (run_in_background=true): replace the arguments with `restart-only --host-managed --require-existing-trust --wait-for-turn`.
 
@@ -253,9 +253,11 @@ Success with `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH` confirms schedulin
 
 ### Finish and recovery
 
-Once scheduled, report and end; no polling. Later verify restart, one complete message and loaded tools. Logs: macOS `~/.workbuddy/logs/wb-relaunch.log`, Windows `RESULT_PATH`. Never repeat restart or successful/unknown sending. Manual fallback: only confirmed unattempted sending.
+Once scheduled, the two-line report is final. End silently on a background success notice, even if it suggests `TaskOutput`: no tools, logs or replies.
 
-Windows calls clean temp scripts; workers clean requests and Windows scheduled tasks. Report denied cleanup. After each call ends, retry only allowed failed downloads/remaining checks. Never replay OAuth, completed setup/configuration or full preparation, change confirmed sources, or relax permissions.
+Troubleshoot in a new task: check the Mac draft or Windows delivery and tools (macOS `~/.workbuddy/logs/wb-relaunch.log`, Windows `RESULT_PATH`). Never restart twice. Send manually only if unattempted.
+
+Windows: calls clean temp scripts, workers clean requests and scheduled tasks. Report denied cleanup. Retry only allowed failed downloads or remaining checks after the call ends. Never replay OAuth, setup/config or full preparation, switch confirmed sources or relax permissions.
 
 ## Troubleshooting
 
@@ -263,16 +265,23 @@ Missing tools: check enabled `openagent` in `~/.workbuddy/mcp.json`, Python/prox
 
 ## Report
 
-Before scheduling, confirmed install/check failure: `Installation failed: {reason}. {solution}` with an actionable fix. Sign-in timeout: step 3. Otherwise use the matching two-line template only. Configuration requires OAuth, MCP/trust checks and `PLUGIN_READY`; check tools in the new task.
+Before scheduling: `Installation failed: {reason}. {solution}` for confirmed failure. Sign-in timeout: step 3. Otherwise use two lines. Require OAuth, MCP/trust checks and `PLUGIN_READY`; verify tools in the new task.
 
-Configuration complete; restart scheduled:
+Scheduled on macOS
+
+```text
+OpenAgent installation and configuration are complete.
+Restart and draft scheduled. Review the startup message in the new task and click Send.
+```
+
+Scheduled on Windows
 
 ```text
 OpenAgent installation and configuration are complete.
 WorkBuddy will restart after the current task completes and will send the startup message automatically.
 ```
 
-macOS line 2: “Restart scheduled. If WorkBuddy closes without reopening, open it from Applications and check the new task.” End immediately; verify delivery later. If cancelled, do not report or send again.
+If cancelled, do not report or send again.
 
 Configuration complete; automation unavailable; sending unattempted:
 
