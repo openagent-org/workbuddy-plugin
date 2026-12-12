@@ -15,7 +15,7 @@ GitHub market: `https://github.com/openagent-org/workbuddy-plugin.git`. Align so
 
 ## Prepare
 
-Say `Installing OpenAgent…`; report each stage once. Windows: `curl.exe` and Python 3.9+ (`python3` or `python`).
+Say `Installing OpenAgent…`. Check versions and register silently. Windows: `curl.exe`, `python3` or `python`.
 
 ```bash
 curl --version

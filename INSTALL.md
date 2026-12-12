@@ -17,7 +17,7 @@ GitHub 市场使用 `https://github.com/openagent-org/workbuddy-plugin.git`。�
 
 ## 准备
 
-开始只说“正在安装 OpenAgent…”。登录阶段按第 3、4 步的实际结果各提示一次，最终回复按“完成报告”处理。
+开始只说“正在安装 OpenAgent…”。环境检查和 OAuth 客户端注册静默执行，成功时直接继续下一步，不在聊天中播报工具版本、检查结果或注册进度。登录阶段按第 3、4 步的实际结果各提示一次，最终回复按“完成报告”处理。
 
 ```bash
 curl --version
