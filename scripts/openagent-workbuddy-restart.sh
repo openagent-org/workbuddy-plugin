@@ -5,7 +5,7 @@ export WB_RESTART_SOURCE="$0"
 # Python 从 here-doc 读取源码；单次安装后台另用 fd 3 接收父进程的交接。
 if [ "${1-}" = "--install-worker" ]; then exec 3<&0; fi
 exec python3 - "$@" <<'WB_RESTART_PY'
-"""WorkBuddy 独立 Python 后台：等待完成、退出、直接调试启动及原 CDP 发送。"""
+"""WorkBuddy 独立 Python 后台：等待完成、退出、重启并投递草稿或执行原 CDP 流程。"""
 import argparse,base64,hashlib,json,os,plistlib,re,signal,socket,sqlite3,struct,subprocess,sys,time,urllib.request
 from contextlib import closing,redirect_stdout
 from pathlib import Path
@@ -18,6 +18,8 @@ REQUEST=CONFIG/'wb-relaunch-message.json'
 LOG=CONFIG/'logs/wb-relaunch.log'
 PORT=9222
 DEFAULT_MESSAGE='OpenAgent 已安装，打开新用户引导'
+
+GUIDE_MESSAGES=(DEFAULT_MESSAGE,'OpenAgent is installed. Open the new-user guide.')
 
 class RestartError(Exception):pass
 
@@ -60,15 +62,16 @@ def quit_app():
         try:os.kill(pid,signal.SIGKILL)
         except ProcessLookupError:pass
 
-def verify_session(sid):
+def verify_session(sid,*,require_idle=False):
     """保留已删除、已归档会话的退出保护；轮次终态另从宿主记录读取。"""
     path=CONFIG/'workbuddy.db'
     if path.is_symlink() or not path.is_file():raise RestartError('TURN_STORE_UNAVAILABLE')
     try:
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
-            row=db.execute("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL AND status!='archived'",(sid,)).fetchone()
+            row=db.execute("SELECT status FROM sessions WHERE id=? AND deleted_at IS NULL AND status!='archived'",(sid,)).fetchone()
     except sqlite3.Error:raise RestartError('TURN_STORE_UNAVAILABLE') from None
     if not row:raise RestartError('TURN_NOT_FOUND')
+    if require_idle and row[0] not in ('active','completed'):raise RestartError('TURN_CHANGED')
 
 def turn_file(sid):
     if not re.fullmatch(r'[0-9a-f-]{36}',sid):raise RestartError('TURN_CONTEXT_REQUIRED')
@@ -628,7 +631,9 @@ def wait_for_draft_window(pid,started_at):
         for day in {time.strftime('%Y-%m-%d',time.localtime(started_at)),time.strftime('%Y-%m-%d')}:
             for path in (CONFIG/'logs/startup'/day).glob(f'{pid}-??????.log'):
                 try:
-                    if path.stat().st_mtime>=started_at and b'bootstrap complete - STARTUP COMPLETE' in path.read_bytes():
+                    info=path.stat()
+                    if (not path.is_symlink() and getattr(info,'st_birthtime',info.st_mtime)>=started_at
+                            and info.st_mtime>=started_at and b'bootstrap complete - STARTUP COMPLETE' in path.read_bytes()):
                         return
                 except FileNotFoundError:continue
         time.sleep(.25)
@@ -642,6 +647,9 @@ def prefill_message(pid,message):
     script=r"""
 ObjC.import('AppKit')
 function run(args) {
+    const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(args[1]))
+    if (!running || running.isNil() || ObjC.unwrap(running.bundleURL.path) !== args[0]
+        || ObjC.unwrap(running.bundleIdentifier) !== args[2]) throw Error('TURN_APP_CHANGED')
     const workspace = $.NSWorkspace.sharedWorkspace
     const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
     const url = $.NSURL.URLWithString($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding))
@@ -650,13 +658,155 @@ function run(args) {
     if (!workspace.openURL(url)) throw Error('DRAFT_URL_REJECTED')
 }"""
     if app_pids()!=[pid]:raise RestartError('TURN_APP_CHANGED')
-    result=subprocess.run(['/usr/bin/osascript','-l','JavaScript','-e',script,str(APP)],
+    result=subprocess.run(['/usr/bin/osascript','-l','JavaScript','-e',script,str(APP),str(pid),BUNDLE],
                           input=url.encode('ascii'),capture_output=True,timeout=30)
     if result.returncode:
-        error=re.search(rb'DRAFT_HANDLER_MISMATCH|DRAFT_URL_REJECTED|\(-?\d+\)',result.stderr or b'')
+        error=re.search(rb'TURN_APP_CHANGED|DRAFT_HANDLER_MISMATCH|DRAFT_URL_REJECTED|\(-?\d+\)',result.stderr or b'')
         reason=error[0].decode() if error else 'osascript exit '+str(result.returncode)
         raise RestartError('DRAFT_OPEN_FAILED：'+reason+'，请检查新任务输入框。')
-    log('已向 WorkBuddy 投递新任务草稿，请检查输入框并手动发送')
+    log('已向 WorkBuddy 投递新任务草稿')
+
+# 仅在投递固定引导语后启动一次隔离解释器，原生调用超时或异常不阻塞 Browser Use。
+GUIDE_AX=r"""
+import ctypes as C
+import sys
+import time
+from functools import lru_cache
+
+ax = C.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
+cf = C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+P, I, L, B = C.c_void_p, C.c_int, C.c_long, C.c_ubyte
+UTF8 = 0x08000100
+
+def native(lib, name, result, *args):
+    fn = getattr(lib, name)
+    fn.restype, fn.argtypes = result, list(args)
+    return fn
+
+trusted = native(ax, 'AXIsProcessTrusted', B)
+app_for = native(ax, 'AXUIElementCreateApplication', P, I)
+timeout = native(ax, 'AXUIElementSetMessagingTimeout', I, P, C.c_float)
+get = native(ax, 'AXUIElementCopyAttributeValue', I, P, P, C.POINTER(P))
+press = native(ax, 'AXUIElementPerformAction', I, P, P)
+same = native(cf, 'CFEqual', B, P, P)
+make_string = native(cf,'CFStringCreateWithCString',P,P,C.c_char_p,I)
+type_of = native(cf,'CFGetTypeID',L,P)
+string_type = native(cf,'CFStringGetTypeID',L)()
+array_type = native(cf,'CFArrayGetTypeID',L)()
+bool_type = native(cf,'CFBooleanGetTypeID',L)()
+num_type = native(cf,'CFNumberGetTypeID',L)()
+as_bool = native(cf,'CFBooleanGetValue',B,P)
+as_num = native(cf,'CFNumberGetValue',B,P,I,C.POINTER(I))
+as_string = native(cf,'CFStringGetCString',B,P,C.c_char_p,L,I)
+count = native(cf,'CFArrayGetCount',L,P)
+element = native(cf,'CFArrayGetValueAtIndex',P,P,L)
+release = native(cf,'CFRelease',None,P)
+
+@lru_cache(None)
+def key(s):
+    return make_string(None,s.encode(),UTF8)
+
+class Snapshot:
+    def __init__(self):
+        self.refs = []
+    def clear(self):
+        for ref in reversed(self.refs):
+            release(ref)
+        self.refs.clear()
+    def attr(self, item, name):
+        value=P()
+        if not item or get(item,key(name),C.byref(value)) or not value.value:
+            return None
+        self.refs.append(value)
+        t=type_of(value)
+        if t==string_type:
+            buf=C.create_string_buffer(4096)
+            if as_string(value,buf,len(buf),UTF8):
+                text=buf.value.decode()
+                if same(value,key(text)):return text
+            return None
+        if t==bool_type:
+            return bool(as_bool(value))
+        if t==num_type:
+            n=I()
+            if as_num(value,3,C.byref(n)): return n.value
+            return None
+        if t==array_type:
+            return [element(value,i) for i in range(count(value))]
+        return value
+
+def inspect(app,attr,expected):
+    if not attr(app,'AXFrontmost'): return 'NOT_FRONT',None
+    win=attr(app,'AXFocusedWindow')
+    if not win or attr(win,'AXTitle')!='WorkBuddy':return 'WINDOW',None
+    pending=[win]
+    inputs=[]; buttons=[]; tabs=[]; homes=[]
+    for _ in range(600):
+        if not pending:break
+        item=pending.pop()
+        role=attr(item,'AXRole')
+        if not role:return 'TREE_CHANGED',None
+        if role in ('AXSheet','AXDialog','AXPopover'):return 'MODAL',None
+        if role in ('AXTextArea','AXTextField'):
+            inputs.append(item)
+        if role=='AXHeading' and (attr(item,'AXTitle') or attr(item,'AXDescription'))=='WorkBuddy, 我帮你':homes.append(item)
+        if role in ('AXButton','AXRadioButton','AXTab'):
+            label=attr(item,'AXTitle') or attr(item,'AXDescription')
+            if label in ('发送','Send') and role=='AXButton': buttons.append(item)
+            if label in ('新建任务','New task','New Task') and (attr(item,'AXSelected') or attr(item,'AXValue')==1):tabs.append(item)
+        pending.extend(attr(item,'AXChildren') or [])
+    if pending:return 'TREE_LIMIT',None
+    if len(tabs)!=1 and not (not tabs and len(homes)==1):return 'HOME',None
+    if len(inputs)!=1 or len(buttons)!=1:return 'CONTROLS',None
+    box=inputs[0]
+    if attr(box,'AXValue')!=expected:return 'TEXT',None
+    if not attr(box,'AXFocused') or not attr(buttons[0],'AXEnabled'):return 'FOCUS',None
+    return 'MATCH',(win,box,buttons[0])
+
+def run_once(pid,expected):
+    if not trusted():return 'AX_NOT_TRUSTED'
+    app=app_for(pid)
+    if not app:return 'AX_SKIP_APP'
+    snapshot=Snapshot()
+    try:
+        if timeout(app,0.4):return 'AX_SKIP_TIMEOUT'
+        status,first=inspect(app,snapshot.attr,expected)
+        if not first:return 'AX_SKIP_'+status
+        time.sleep(0.25)
+        status,last=inspect(app,snapshot.attr,expected)
+        if not last or not all(same(a,b) for a,b in zip(first,last)):return 'AX_SKIP_CHANGED'
+        if (not snapshot.attr(app,'AXFrontmost') or not snapshot.attr(last[1],'AXFocused')
+                or not snapshot.attr(last[2],'AXEnabled') or snapshot.attr(last[1],'AXValue')!=expected):
+            return 'AX_SKIP_CHANGED'
+        return 'AX_PRESSED' if press(last[2],key('AXPress'))==0 else 'AX_PRESS_UNKNOWN'
+    finally:
+        snapshot.clear()
+        release(app)
+
+if __name__=='__main__':
+    print(run_once(int(sys.argv[1]),sys.stdin.buffer.read().decode('utf-8')))
+"""
+
+def send_guide_once(pid,request):
+    message=request['message']
+    if message not in GUIDE_MESSAGES:return 'AX_SKIP_TEXT'
+    time.sleep(1.5)
+    try:
+        if app_pids()!=[pid] or not alive(pid):return 'AX_SKIP_CHANGED'
+        verify_trust()
+        verify_session(request['session_id'],require_idle=True)
+        check_other_sessions(request['session_id'])
+    except (RestartError,OSError,sqlite3.Error,subprocess.SubprocessError):
+        return 'AX_SKIP_CHANGED'
+    try:
+        result=subprocess.run([sys.executable,'-I','-c',GUIDE_AX,str(pid)],input=message.encode(),
+                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+    except (OSError,subprocess.SubprocessError):
+        return 'AX_PRESS_UNKNOWN'
+    status=result.stdout.strip()
+    if result.returncode or not re.fullmatch(rb'AX_(?:PRESSED|NOT_TRUSTED|SKIP_[A-Z_]+)',status):
+        return 'AX_PRESS_UNKNOWN'
+    return status.decode('ascii')
 
 def prepare_browser_use():
     # 使用本次市场随包交付的固定脚本；把已校验的字节交给隔离解释器。
@@ -676,6 +826,7 @@ def prepare_browser_use():
         return child.returncode==0 and output.strip()==b'BROWSER_USE_READY'
 
 def reopen_and_send(request,exe,confirm_instance=False):
+    started_at=time.time()
     for _ in range(80):
         if not request['old_pid'] or not alive(request['old_pid']):break
         time.sleep(.5)
@@ -683,11 +834,16 @@ def reopen_and_send(request,exe,confirm_instance=False):
     if request['old_pid'] and alive(request['old_pid']):raise RestartError('OLD_PROCESS_STILL_ALIVE')
     log('旧实例已退出')
     if confirm_instance:
-        if any(alive(p) for p in app_pids()):raise RestartError('TURN_APP_CHANGED')
         prefill_only=request.get('prefill_only',False)
-        started_at=time.time()
-        pid=launch_install_app(prefill_only=prefill_only)
-        log('macOS 已启动 WorkBuddy PID='+str(pid))
+        running=[p for p in app_pids() if alive(p)]
+        if running:
+            # 退出期间宿主可能已安排重新打开，仍须通过本次启动日志及应用路径核验。
+            if not prefill_only or len(running)!=1:raise RestartError('TURN_APP_CHANGED')
+            pid=running[0]
+            log('检测到 WorkBuddy 已重新启动 PID='+str(pid))
+        else:
+            pid=launch_install_app(prefill_only=prefill_only)
+            log('macOS 已启动 WorkBuddy PID='+str(pid))
         for _ in range(80):
             if not alive(pid):raise RestartError('REOPENED_PROCESS_EXITED')
             if app_pids()==[pid]:break
@@ -695,7 +851,14 @@ def reopen_and_send(request,exe,confirm_instance=False):
         else:raise RestartError('REOPENED_PROCESS_NOT_CONFIRMED')
         if prefill_only:
             wait_for_draft_window(pid,started_at)
+            if running:
+                verify_session(request['session_id'],require_idle=True)
+                check_other_sessions(request['session_id'])
             prefill_message(pid,request['message'])
+            if request.get('send_guide'):
+                log(send_guide_once(pid,request))
+            else:
+                log('请核对新任务草稿并手动发送')
             if request.get('browser_use'):
                 try:ready=prepare_browser_use()
                 except (OSError,subprocess.SubprocessError):ready=False
@@ -729,8 +892,10 @@ def launch(args):
     sid=os.environ.get('CODEBUDDY_SESSION_ID','')
     turn_id=''
     managed=getattr(args,'host_managed',False)
-    prefill_only=getattr(args,'prefill_only',False)
+    send_guide=getattr(args,'send_guide',False)
+    prefill_only=getattr(args,'prefill_only',False) or send_guide
     foreground=getattr(args,'foreground_handoff',False)
+    if send_guide and not foreground:raise RestartError('GUIDE_REQUIRES_FOREGROUND_HANDOFF')
     if foreground and not prefill_only:raise RestartError('FOREGROUND_HANDOFF_REQUIRES_PREFILL')
     if prefill_only and (not managed or restart_only):raise RestartError('PREFILL_REQUIRES_MANAGED_INSTALL')
     if restart_only and not managed:raise RestartError('HOST_TASK_REQUIRED')
@@ -751,6 +916,7 @@ def launch(args):
     if managed:
         request={'message':message,'session_id':sid,'old_pid':old}
         if prefill_only:request['prefill_only']=True
+        if send_guide and message in GUIDE_MESSAGES:request['send_guide']=True
         if foreground:request['foreground_handoff']=True
         if foreground and getattr(args,'browser_use',False):request['browser_use']=True
         os.environ['WB_RESTART_TURN_ID']=turn_id
@@ -793,7 +959,9 @@ def main():
     parser.add_argument('--message',default=DEFAULT_MESSAGE)
     parser.add_argument('--wait-for-turn',action='store_true')
     parser.add_argument('--host-managed',action='store_true',help='在宿主原生后台 Bash 调用内等待并重启')
-    parser.add_argument('--prefill-only',action='store_true',help='重启后只预填新任务，由用户点击发送')
+    draft=parser.add_mutually_exclusive_group()
+    draft.add_argument('--send-guide',action='store_true',help='重启预填后，仅对固定新用户引导尝试一次辅助功能发送')
+    draft.add_argument('--prefill-only',action='store_true',help='重启后只预填新任务，由用户点击发送')
     parser.add_argument('--foreground-handoff',action='store_true',help='前台交接草稿任务，由独立进程等待安装回复结束')
     parser.add_argument('--browser-use',action='store_true',help='成功投递草稿后尝试准备浏览器操控')
     parser.add_argument('--require-existing-trust',action='store_true',help='要求已有固定来源信任，不自动读取 MCP 或登记信任')

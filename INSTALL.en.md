@@ -169,7 +169,7 @@ No `sa_` prefix is required; placeholders are not defaults. Keep the Agent; appe
 
 Windows 重启后后台安装、启用 Browser Use，不等待完成，立即继续发送消息。失败只记录提示，不重试。断开 CDP 后任务继续，退出或重载宿主不保证继续。就绪前工具可能不可用；卸载保留 Browser Use。
 
-After step 4, follow your platform. `--require-existing-trust` checks, never grants trust. With a file tool, save the exact message as UTF-8 JSON `{"message":"..."}`; commands/logs get only its absolute path. Stop on denial, missing context, timeout or syntax/argument errors.
+After step 4 use existing trust only. Save the exact UTF-8 `{"message":"..."}` via file tool. Use only its absolute path in commands/logs. Stop on errors, refusal, missing context or timeout.
 
 ### macOS
 
@@ -196,10 +196,10 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 Require exit 0, `PLUGIN_READY` and `RESTART_SCRIPT_READY`. Use this run’s `openagent-workbuddy-restart.sh` and JSON exactly as below, without a wrapper.
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>" --browser-use
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --send-guide --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>" --browser-use
 ```
 
-On success with `DRAFT_RESTART_SCHEDULED`, end with the macOS report. The worker waits for completion, restarts, waits for the window, then opens one draft for manual sending.
+After `DRAFT_RESTART_SCHEDULED`, give the macOS report and stop. After restart, `--send-guide` uses existing Accessibility access to click Send once for exact onboarding text only. For manual mode, policy restrictions or read-only recovery, substitute `--prefill-only`. Never grant access or retry.
 
 Restart only (run_in_background=true): replace the arguments with `restart-only --host-managed --require-existing-trust --wait-for-turn`.
 
@@ -257,9 +257,9 @@ Success with `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH` confirms schedulin
 
 Once scheduled, the two-line report is final. End silently on a background success notice, even if it suggests `TaskOutput`: no tools, logs or replies.
 
-Troubleshoot in a new task: check the Mac draft or Windows delivery and tools (macOS `~/.workbuddy/logs/wb-relaunch.log`, Windows `RESULT_PATH`). Never restart twice. Send manually only if unattempted.
+Check new tasks and `~/.workbuddy/logs/wb-relaunch.log` (Windows `RESULT_PATH`). Never restart twice. Send manually only if unattempted (`AX_SKIP_*` or `AX_NOT_TRUSTED`).
 
-Windows: calls clean temp scripts, workers clean requests and scheduled tasks. Report denied cleanup. Retry only allowed failed downloads or remaining checks after the call ends. Never replay OAuth, setup/config or full preparation, switch confirmed sources or relax permissions.
+Windows calls clean temp scripts. Workers clean requests and scheduled tasks. Report denied cleanup. Retry only permitted failed downloads or outstanding checks. Never repeat OAuth/setup, change sources or relax permissions.
 
 ## Troubleshooting
 
@@ -267,13 +267,13 @@ Missing tools: check enabled `openagent` in `~/.workbuddy/mcp.json`, Python/prox
 
 ## Report
 
-Before scheduling: `Installation failed: {reason}. {solution}` for confirmed failure. Sign-in timeout: step 3. Otherwise use two lines. Require OAuth, MCP/trust checks and `PLUGIN_READY`; verify tools in the new task.
+Before scheduling, report confirmed failure as `Installation failed: {reason}. {solution}` (timeout per step 3). Require OAuth, MCP/trust and `PLUGIN_READY`. Verify tools in a new task.
 
 Scheduled on macOS
 
 ```text
 OpenAgent installation and configuration are complete.
-Restart and draft scheduled. Review the startup message in the new task and click Send.
+Restart scheduled. Check the new task. Send the draft only if automatic sending was skipped.
 ```
 
 Scheduled on Windows

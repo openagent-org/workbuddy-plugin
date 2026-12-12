@@ -202,10 +202,12 @@ OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分�
 须退出成功并返回 `PLUGIN_READY`、`RESTART_SCRIPT_READY`。使用本次脚本路径和同一消息 JSON。第二次只执行下方命令，不加包装或 `sh` 前缀，保留 `openagent-workbuddy-restart.sh` 文件名及全部参数。
 
 ```bash
-"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --prefill-only --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<完整启动消息JSON绝对路径>" --browser-use
+"<RESTART_SCRIPT_READY_ABSOLUTE_PATH>" install --host-managed --send-guide --foreground-handoff --require-existing-trust --wait-for-turn --message-file "<完整启动消息JSON绝对路径>" --browser-use
 ```
 
-前台命令成功返回 `DRAFT_RESTART_SCHEDULED` 才表示已安排。立即用 macOS 两行完成报告结束当前轮次。独立脚本等待这条回复的轮次正常结束，复核会话空闲后再请求正常退出。90 秒内无法确认时保留窗口。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。宿主在交接前复核信任。旧实例退出后，独立脚本重新打开 WorkBuddy，等待本次主窗口启动完成后，通过任务草稿链接将完整启动消息预填到新任务输入框，等待用户点击发送。每次只投递一次草稿。投递草稿无需 CDP。交接失败时保留原窗口。
+前台命令成功返回 `DRAFT_RESTART_SCHEDULED` 才表示已安排。立即用 macOS 两行完成报告结束当前轮次。独立脚本等待这条回复的轮次正常结束，复核会话空闲后再请求正常退出。90 秒内无法确认时保留窗口。重启可能中断其他任务，发现其他活跃会话即停止。保留 WorkBuddy 的退出确认。宿主在交接前复核信任。旧实例退出后，脚本打开 WorkBuddy。若宿主已自行重开，仅在确认唯一新实例、应用路径和本次主窗口启动记录后继续。通过任务草稿链接预填一次完整消息，无需 CDP。交接失败时保留原窗口。
+
+`--send-guide` 仅对中英文固定首次引导语尝试自动发送。脚本只使用已有的 macOS 辅助功能权限，两次核对前台新任务、唯一聚焦输入框、完整文案和可用的发送按钮，最多点击一次。无权限、核对失败或消息含指定 Agent、业务需求时保留草稿。用户要求手动发送、组织策略禁止或只读恢复时，用 `--prefill-only` 替换 `--send-guide`。不申请权限、不模拟回车、不重试。
 
 仅需重启客户端时，第二次 Bash 调用设置 `run_in_background=true` 并使用同一脚本，参数为 `restart-only --host-managed --require-existing-trust --wait-for-turn`。此模式在宿主内复核信任，检查其他活跃任务，确认独立进程已开始观察旧实例后请求正常退出。独立进程限时等待旧实例退出，再通过 macOS 打开 WorkBuddy。此模式不读取或发送启动消息。
 
@@ -263,7 +265,7 @@ try {
 
 已安排后立即按“完成报告”结束当前任务，不轮询。这两行是安装会话的最后一条回复。若 WorkBuddy 随后投递本次后台任务的成功通知（包括提示可用 `TaskOutput` 读取输出），直接静默结束该轮，不调用工具、不查日志、不发消息。
 
-需要在新任务中排障时，macOS 核对输入框中的完整草稿，Windows 核验重启、发送一次完整消息及工具加载。macOS 查看 `~/.workbuddy/logs/wb-relaunch.log`，Windows 查看本次 `RESULT_PATH`。已重启不再重启；发送成功或未知不补发。仅确认未尝试发送时使用手动模板。
+需要在新任务中排障时，macOS 核对新任务中的引导消息或输入框中的完整草稿，Windows 核验重启、发送一次完整消息及工具加载。macOS 查看 `~/.workbuddy/logs/wb-relaunch.log`，Windows 查看本次 `RESULT_PATH`。`AX_PRESSED` 仅表示点击已受理，`AX_PRESS_UNKNOWN` 表示结果未知，先检查新任务。`AX_NOT_TRUSTED` 或 `AX_SKIP_*` 表示未点击。已重启不再重启；发送成功或未知不补发。仅确认未尝试发送时使用手动模板。
 
 Windows 每次调用清理本次临时脚本，worker 清理自己的请求文件及 Windows 计划任务；清理被拒时报告。原调用结束后，仅重试获准的失败下载及剩余检查；不重放 OAuth、已完成的 setup/配置或整个准备调用，不改已确认的来源或放宽权限。
 
@@ -281,7 +283,7 @@ macOS
 
 ```text
 OpenAgent 安装配置已完成。
-已安排重启 WorkBuddy 并预填启动消息。请在新任务输入框中核对内容，点击发送。
+已安排重启 WorkBuddy 并预填启动消息。首次引导会尝试自动发送，仅在确认未尝试发送时核对草稿并发送。
 ```
 
 Windows
