@@ -5,6 +5,7 @@ set -eu
 install_source=''
 message_file=''
 verify_only=''
+skip_browser=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --source)
@@ -17,6 +18,9 @@ while [ "$#" -gt 0 ]; do
       shift 2 ;;
     --verify-only)
       verify_only='--verify-only'
+      shift ;;
+    --skip-browser-use)
+      skip_browser=1
       shift ;;
     *) printf '未知参数\n' >&2; exit 2 ;;
   esac
@@ -49,3 +53,29 @@ restart_script="$HOME/.workbuddy/openagent-workbuddy-restart.sh"
 test ! -L "$restart_script" && test ! -d "$restart_script"
 mv -f "$restart_download" "$restart_script"
 printf 'RESTART_SCRIPT_READY=%s\n' "$restart_script"
+
+# 只读恢复不运行可选安装。下载与执行共用 30 秒，失败不改变主流程退出码。
+if [ -z "$verify_only$skip_browser" ]; then
+  BROWSER_USE_BASE="$install_base" python3 2>/dev/null <<'PY' || printf 'BROWSER_USE_WARNING\n'
+import os, signal, subprocess, sys, tempfile, time
+from pathlib import Path
+
+deadline = time.monotonic() + 30
+url = os.environ['BROWSER_USE_BASE'] + '/scripts/openagent-workbuddy-browser-use.py'
+with tempfile.NamedTemporaryFile(dir=Path.home()/'.workbuddy', prefix='.openagent-browser-') as script:
+    subprocess.run(['curl', '--fail', '--location', '--silent', '--proto', '=https', '--proto-redir', '=https',
+                    url, '-o', script.name], timeout=8, check=True, stdout=subprocess.DEVNULL)
+    with subprocess.Popen([sys.executable, '-I', script.name], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, start_new_session=True) as worker:
+        try:
+            output, _ = worker.communicate(timeout=deadline - time.monotonic())
+        except subprocess.TimeoutExpired:
+            # 同时终止本次下载或 CLI 子进程，防止重启后继续改配置。
+            try: os.killpg(worker.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            raise
+        if worker.returncode or output.strip() != b'BROWSER_USE_READY':
+            sys.exit(1)
+print('BROWSER_USE_READY')
+PY
+fi

@@ -173,9 +173,11 @@ After step 4, follow your platform. `--require-existing-trust` checks, never gra
 
 ### macOS
 
-Two foreground Bash calls: default sandbox, timeout=120000, run_in_background=false. Skip reinstall only for a verified current rel user install. Accept a lock warning only on exit 0 with no other failure and a verified target commit. Stop on denial or failure.
+两次前台 Bash，默认沙箱，run_in_background=false。准备 timeout=150000，交接 timeout=120000。OpenAgent 已核验当前 rel 用户安装则跳过重装。仅退出 0、唯一异常为锁占用且目标提交完整可继续，否则主流程失败即停。
 
-仅用户明确要求恢复、上次未安排重启且未尝试发送时，在第一次准备命令的 `sh "$prepare"` 后加 `--verify-only`。保持默认沙箱，不设置 `dangerouslyDisableSandbox`，不调用 CLI。用户设置、官方来源、用户级登记、版本路径、Skills 和依赖摘要全部通过才准备重启；失败即停止，不切回安装模式。此恢复不证明空环境安装或更新到最新版本。临时文件逐个清理，不使用 `rmdir`。
+准备成功后可选安装或启用腾讯 Browser Use（关页用，最多 30 秒）。已启用则跳过，用户或策略拒绝时在 `sh "$prepare"` 后加 `--skip-browser-use`。可选步骤失败或超时仅记录 `BROWSER_USE_WARNING`，不重试、不播报，继续重启。
+
+仅用户要求恢复且未安排重启、未尝试发送时在 `sh "$prepare"` 后加 `--verify-only`。默认沙箱，只核验设置、来源、用户登记、版本路径、Skills 和依赖摘要，不调用 CLI 或准备 Browser Use。失败即停，不切换模式。此恢复不证明新装或更新成功。
 
 ```bash
 (
