@@ -201,7 +201,7 @@ def native_failure_reason(output):
     return 'CLI_FAILED：CLI 未提供可安全识别的原因；请按失败阶段和本次时间核对 WorkBuddy 插件管理日志'
 
 
-def installed_plugin_ready(expected_sha=None):
+def installed_plugin_version(expected_sha=None):
     settings = json.loads((root / 'settings.json').read_bytes())
     source = selected_source
     if settings.get('enabledPlugins', {}).get(plugin) is not True or settings.get('extraKnownMarketplaces', {}).get('openagent-workbuddy', {}).get('source') != source:
@@ -218,8 +218,8 @@ def installed_plugin_ready(expected_sha=None):
         if (official_plugin_ready(record, cache)
                 and all(p.is_file() and p.stat().st_size > 0 for p in map(cache.joinpath, required))
                 and bundle_ready(cache)):
-            return True
-    return False
+            return record['version']
+    return None
 
 
 def sync_plugins(deadline):
@@ -268,7 +268,7 @@ def sync_plugins(deadline):
                     and result.returncode == 0 and '[safe-delete]' not in output
                     and failure_lines == ['Failed to install plugin(s): Lock file is already being held']
                     and reason.startswith('PLUGIN_LOCK_HELD：')
-                    and installed_plugin_ready(expected_sha)):
+                    and installed_plugin_version(expected_sha)):
                 print('PLUGIN_LOCK_HELD：CLI 报告锁占用，已核验目标提交安装完整')
                 return expected_sha
             raise SystemExit(name + f'失败（CLI 退出码 {result.returncode}；' + reason
@@ -278,7 +278,7 @@ def sync_plugins(deadline):
                 raise SystemExit('官方插件仓库默认分支不是 rel；停止同步')
             match = re.search(r'^([0-9a-f]{40})\tHEAD$', result.stdout, re.MULTILINE)
             expected_sha = match.group(1) if match else None
-        if name in ('发布分支核验', '市场同步') and expected_sha and installed_plugin_ready(expected_sha):
+        if name in ('发布分支核验', '市场同步') and expected_sha and installed_plugin_version(expected_sha):
             # 已是目标提交时不重复添加市场；市场同步若已完成安装，也不再争用设置锁。
             print('PLUGIN_ALREADY_CURRENT')
             return expected_sha
@@ -290,7 +290,9 @@ deadline = time.monotonic() + 60
 try:
     expected_sha = None if args.verify_only else sync_plugins(deadline)
     while True:
-        if installed_plugin_ready(expected_sha):
+        version = installed_plugin_version(expected_sha)
+        if version:
+            print('PLUGIN_VERSION=' + version)
             print('PLUGIN_READY')
             break
         remaining = deadline - time.monotonic()

@@ -269,18 +269,20 @@ Missing tools: check enabled `openagent` in `~/.workbuddy/mcp.json`, Python/prox
 
 Before scheduling, report confirmed failure as `Installation failed: {reason}. {solution}` (timeout per step 3). Require OAuth, MCP/trust and `PLUGIN_READY`. Verify tools in a new task.
 
-Scheduled on macOS
+Use the verified `PLUGIN_VERSION` for `{version}` or report incomplete.
+
+Scheduled on Windows, or macOS onboarding with `--send-guide`
 
 ```text
-OpenAgent installation and configuration are complete.
-Restart scheduled. Check the new task. Send the draft only if automatic sending was skipped.
+OpenAgent {version} setup is complete.
+WorkBuddy will restart after the current task completes and will send the startup message automatically.
 ```
 
-Scheduled on Windows
+macOS Agent requests or `--prefill-only`
 
 ```text
-OpenAgent installation and configuration are complete.
-WorkBuddy will restart after the current task completes and will send the startup message automatically.
+OpenAgent {version} setup is complete.
+Restart scheduled. Review the draft in the new task and click Send.
 ```
 
 If cancelled, do not report or send again.
@@ -288,7 +290,7 @@ If cancelled, do not report or send again.
 Configuration complete; automation unavailable; sending unattempted:
 
 ```text
-OpenAgent installation and configuration are complete.
+OpenAgent {version} setup is complete.
 {brief reason automation was not run}; fully quit and restart WorkBuddy, create a new task, and send: {startup message}
 ```
 
