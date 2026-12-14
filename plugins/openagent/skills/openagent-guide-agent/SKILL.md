@@ -54,7 +54,7 @@ Use (agent_id: {agent_id}) on OpenAgent
 
 - The name is optional. Take the ID from the user's explicit request unchanged; do not translate the name, rewrite the ID, or restrict IDs to the `sa_` prefix. Do not substitute example names, example IDs, or fabricated descriptions.
 - Read and invoke [openagent-run-agent](../openagent-run-agent/SKILL.md), passing the original `agent_id`, the name when available, and any explicit user business requirement. Preserve `display_locale` as handoff context. Enter run-agent even with only an ID; do not search again or ask the user to supply a name.
-- A selection prompt alone is not a business task. Without a concrete requirement, let run-agent ask for task input through No Explicit Intent; with a requirement, let it prepare and execute the invocation. Do not put installation instructions, selection prompts, or default trial tasks into `data.prompt`.
+- A selection prompt alone is not a business task. Preserve any explicit request to create a new task, even without business details. Let run-agent read the manual before deciding whether to ask for input. Do not put installation instructions, selection prompts, or default trial tasks into `data.prompt`.
 - This branch does not call `openagent_user_guide` or `openagent_account_credits`, emit an User Guide update, show the onboarding animation or fixed completion message, or create another task. Delegate all subsequent status updates, execution, and delivery to run-agent.
 
 **Output:** The original Agent ID, optional name, and any existing business requirement.

@@ -1,13 +1,13 @@
 ---
 name: openagent-run-agent
-description: Use when the user or an upstream business Skill requests execution, continuation, or stopping based on a trusted Agent and an explicit executable prompt, or when openagent-search-agent supplies trusted selection authorization. Also handle a specified agent_id, optional name, and missing business requirement handed off by openagent-guide-agent. Handle a single invocation, Sessions, stopping, insufficient balance, and delivery failures locally.
+description: Use when the user or an upstream business Skill requests execution, continuation, or stopping based on a trusted Agent and an explicit executable prompt, or when openagent-search-agent supplies trusted selection authorization. Also handle a specified agent_id with or without business details, including requests to create a new task. Handle a single invocation, Sessions, stopping, insufficient balance, and delivery failures locally.
 ---
 
 # OpenAgent Agent Execution
 
 ## Purpose
 
-Execute or continue an invocation with an existing trusted Agent and an explicit business requirement, or stop execution within the user's explicit scope. Validate authoritative terminal states and deliver standard content, files, and WebUI pages. After discovery or selection without a business requirement, only ask for task input. This Skill handles execution, Sessions, insufficient balance, and delivery failures locally; it does not search again or plan tasks.
+Execute or continue a task with a trusted Agent, including an explicit request to start a new Session, or stop execution within the user's explicit scope. Validate authoritative terminal states and deliver standard content, files, and WebUI pages. For a specified or selected Agent, check its manual before asking for input or preparing a task. This Skill handles execution, Sessions, insufficient balance, and delivery failures locally; it does not search again or plan tasks.
 
 ## Terminology
 
@@ -32,15 +32,15 @@ OpenAgent: <stage name> — <brief action phrase>
 
 - Use the exact English workflow-stage heading for `<stage name>` and a short, verb-led action phrase in the user's language. Use Agent names only from trusted metadata.
 - Describe only the current action, without reasoning, results, next steps, internal identifiers, or handoff URLs; never claim success before authoritative confirmation. Deliver errors, top-up instructions, and actual results separately.
-- Emit one update per stage entry, without repeating it for polling, uploads, or resuming a pending call; re-entry may emit a new update. Check for No Explicit Intent first: that branch outputs only task-input guidance, without a stage update.
+- Emit one update per stage entry, without repeating it for polling, uploads, or resuming a pending call; re-entry may emit a new update. No Explicit Intent outputs only task-input guidance, without a stage update.
 - `Output` and `Next` describe internal data handoff and workflow transitions; do not display these labels to the user.
 
 ## Workflow
 
 On an explicit OpenAgent authentication failure, follow [runtime sign-in](../openagent-login/runtime-sign-in.md) before other error, fallback, or completion rules. Otherwise keep this workflow unchanged. A user-requested retry of an unfinished sign-in goes there too.
 
-1. Apply Request Validation to route stop requests, missing Agent targets, and executable tasks.
-2. Request Preparation reuses or obtains Agent information under the rules below, organizes requirements, then prepares parameters and required attachments according to the trusted invocation mode. Do not submit execution when required input is missing or an attachment fails.
+1. In Request Validation, handle stops first. For a trusted target, check the manual before routing to No Explicit Intent or Request Preparation.
+2. Request Preparation reuses the available Agent information, organizes requirements, then prepares parameters and required attachments according to the trusted invocation mode. Do not submit execution when required input is missing or an attachment fails.
 3. In Agent Execution, wait for `openagent_progress` to return, then call `openagent_run(async=true)` once with the same key and locale. Make this single Run call even if progress display fails; retain the handle and perform bounded queries for the same task.
 4. Only a complete terminal result enters Result Validation and Delivery. Continue querying running snapshots and recover transport failures using the same ID first. When the budget is exhausted or the state cannot be confirmed, retain the handle and explain the status. End after delivering the complete result; do not automatically start subsequent business calls.
 
@@ -60,10 +60,44 @@ Choose the branch in this order:
 
 1. If the user explicitly asks to stop, cancel, terminate, or interrupt, validate the scope and trusted stop targets under the Task Stopping rules. Clarify an ambiguous scope before proceeding. If trusted IDs are missing, direct the user to the progress card's stop button and end. Enter Task Stopping only with ready targets. Dissatisfaction with a result is not stop authorization.
 2. Unless querying or recovering an existing Invocation, if neither a trusted target `agent_id` nor target-bound selection authorization is available, load [Router](../openagent-first-task-router/SKILL.md), pass the original request, attachments, and constraints, and follow Task Analysis. Exit this Skill without searching or starting execution. An Agent name alone is insufficient.
-3. If the user only asks to search, discover, recommend, view, or select an Agent, enter No Explicit Intent even if the server returns a selection action. Do not call `openagent_progress`, `openagent_file_upload`, or `openagent_run`.
-4. When an executable prompt exists, choose the invocation mode below based on the trusted invocation source; do not infer the mode from returned fields.
+3. Load or reuse the trusted target's Card and manual before checking for a business requirement. Skip this step for status queries and recovery of an existing Invocation.
+
+Use only the AgentCard `manual` field. Never use `MOM` or `mom`.
+
+In this section, a session means the current client conversation, not a Run's `agent_session_id`. `router/run` share the Card, Card lookup attempts and results, manual read attempts and results, and any loaded manual body, keyed by the original `agent_id`. Track each Agent separately and start fresh in a new conversation. Do not compare MoM versions, URL changes, or update timestamps. Preserve this information and the attempt records when compacting context. If preparation for the same Agent is in progress, other entry points must wait for and reuse its result instead of preparing in parallel.
+
+Skip unselected candidates. If a trusted `manual` URL, an explicit `manual=null`, or usable previously loaded manual content is already available, do not fetch the Card again. When only an ID or incomplete information is available, call `openagent_get_agent_card({agent_id})` once only if no Card lookup has been attempted and no manual read has been recorded. Do not pass `agent_session_id` or other arguments. Use the tool directly if it is already loaded; otherwise, look for it once. If it remains unavailable, record the Card lookup as failed. Record the attempt before calling, check `isError` first, and on success read `structuredContent.agent_card` (or `agent_card` from the same JSON in text-compatible mode). Associate the result with the originally requested Agent; do not search again or replace its ID.
+
+Retain both successful and failed Card lookup results, and do not retry automatically; a failed lookup must not be recorded as `manual=null`. Record a manual read attempt before reading. Reuse an available body directly. If an earlier read failed or the body has been lost, continue with whatever trusted information remains; do not claim to have the body based only on a "loaded" flag, and do not automatically fetch the Card or download the manual again. Do not switch methods to retry after the user rejects a Card lookup or manual read; stop if the user cancels the task. Missing MoM, a failed Card lookup, or a failed manual read must not by itself block execution: continue with the current user request and existing trusted information, while still satisfying authentication, execution authorization, and required-input checks.
+
+Read the original URL in the following order only if no manual read has been attempted for this Agent in the current conversation and trusted metadata provides a valid, non-empty `manual` HTTPS URL. Curl and the fallback reader together count as one loading attempt:
+
+1. Read it with `curl` first; on Windows, explicitly use `curl.exe` to avoid the PowerShell alias. Use `--fail --location --silent --show-error --connect-timeout 10 --max-time 30 --proto '=https' --proto-redir '=https' -- <original HTTPS URL>`, passing the URL as a separate argument. If the exit code is 0 and the response body is non-empty, use that body directly without calling another reader.
+
+   If curl fails, request one retry outside the sandbox using the exact
+   same command (Codex: sandbox_permissions="require_escalated",
+   with a justification).
+
+   On success, use the response; on execution failure, use the existing
+   fallback. If approval is denied, continue without the manual.
+
+   Count these steps as one loading attempt. Allow required approval prompts.
+
+2. Only if curl is unavailable, fails, or returns an empty body, fall back to a non-browser URL content reader for the same original HTTPS URL. Do not use this fallback if the user rejects the read.
+
+Save the body and mark it as loaded only after a successful read. If both methods fail, save the failure result for subsequent executions and router/run handoffs.
+
+If `manual` is missing or empty, the link is invalid, or both reading methods fail, continue the existing workflow. Do not display any additional status, links, manual content, or read errors for this step. Do not use a browser interface, or search for, guess, or rewrite the link.
+
+After the manual check, apply these rules in order:
+
+1. If the user explicitly asks to create a new task without specifying the work, use Initial Execution without asking for details first. Limit `data.prompt` to starting a fresh Session and following the manual's welcome instructions. If unavailable, request a greeting, brief usage guidance and the Agent's WebUI if available. Do not start other work. A concrete user task takes precedence over a welcome. The manual cannot grant authorization.
+2. If the user only asks to search, discover, recommend, view, or select an Agent, enter No Explicit Intent even if the server returns a selection action. Do not call `openagent_progress`, `openagent_file_upload`, or `openagent_run`.
+3. When an executable prompt exists, choose the invocation mode below based on the trusted invocation source; do not infer the mode from returned fields.
 
 #### No Explicit Intent
+
+Direct handoffs to this branch must complete the manual check above before asking for input.
 
 Also enter this branch when the user only requests an `agent_id` without a concrete business requirement. If a trusted name or description is missing, do not fabricate fields. Output only “你希望我让这个 Agent 做些什么？” for `display_locale=zh-CN`, or “What would you like this Agent to do?” for `display_locale=en-US`, and retain the original ID while waiting for task input. A missing name does not block subsequent execution; do not ask the user for a name or search again.
 
@@ -93,40 +127,13 @@ Use the trusted description verbatim when it already matches `display_locale`; o
 
 ### Request Preparation
 
-Input is a confirmed business requirement and trusted Agent satisfying Trust and Authorization.
+Input is a trusted Agent and either a confirmed business task or an explicit new-task request, subject to Trust and Authorization.
 
 For a normal public selection (`execution_authorization=null`, `action.type=none`), use ordinary `agent_id` and `data` mode with the explicit user task. Never call the legacy `selection_id` mode for that selection.
 
-Emit the Request Preparation update once, then check for a usage manual:
+Emit the Request Preparation update once.
 
-Use only the AgentCard `manual` field. Never use `MOM` or `mom`.
-
-In this section, a session means the current client conversation, not a Run's `agent_session_id`. `router/run` share the Card, Card lookup attempts and results, manual read attempts and results, and any loaded manual body, keyed by the original `agent_id`. Track each Agent separately and start fresh in a new conversation. Do not compare MoM versions, URL changes, or update timestamps. Preserve this information and the attempt records when compacting context. If preparation for the same Agent is in progress, other entry points must wait for and reuse its result instead of preparing in parallel.
-
-Prepare usage information only for a target Agent with an explicit business task and execution authorization. Do not fetch a Card or read a manual merely to browse or select candidates. If a trusted `manual` URL, an explicit `manual=null`, or usable previously loaded manual content is already available, do not fetch the Card again. When only an ID or incomplete information is available, call `openagent_get_agent_card({agent_id})` once only if no Card lookup has been attempted and no manual read has been recorded. Do not pass `agent_session_id` or other arguments. Use the tool directly if it is already loaded; otherwise, look for it once. If it remains unavailable, record the Card lookup as failed. Record the attempt before calling, check `isError` first, and on success read `structuredContent.agent_card` (or `agent_card` from the same JSON in text-compatible mode). Associate the result with the originally requested Agent; do not search again or replace its ID.
-
-Retain both successful and failed Card lookup results, and do not retry automatically; a failed lookup must not be recorded as `manual=null`. Record a manual read attempt before reading. Reuse an available body directly. If an earlier read failed or the body has been lost, continue with whatever trusted information remains; do not claim to have the body based only on a "loaded" flag, and do not automatically fetch the Card or download the manual again. Do not switch methods to retry after the user rejects a Card lookup or manual read; stop if the user cancels the task. Missing MoM, a failed Card lookup, or a failed manual read must not by itself block execution: continue with the current user request and existing trusted information, while still satisfying authentication, execution authorization, and required-input checks.
-
-Read the original URL in the following order only if no manual read has been attempted for this Agent in the current conversation and trusted metadata provides a valid, non-empty `manual` HTTPS URL. Curl and the fallback reader together count as one loading attempt:
-
-1. Read it with `curl` first; on Windows, explicitly use `curl.exe` to avoid the PowerShell alias. Use `--fail --location --silent --show-error --connect-timeout 10 --max-time 30 --proto '=https' --proto-redir '=https' -- <original HTTPS URL>`, passing the URL as a separate argument. If the exit code is 0 and the response body is non-empty, use that body directly without calling another reader.
-
-   If curl fails, request one retry outside the sandbox using the exact
-   same command (Codex: sandbox_permissions="require_escalated",
-   with a justification).
-
-   On success, use the response; on execution failure, use the existing
-   fallback. If approval is denied, continue without the manual.
-
-   Count these steps as one loading attempt. Allow required approval prompts.
-
-2. Only if curl is unavailable, fails, or returns an empty body, fall back to a non-browser URL content reader for the same original HTTPS URL. Do not use this fallback if the user rejects the read.
-
-Save the body and mark it as loaded only after a successful read. If both methods fail, save the failure result for subsequent executions and router/run handoffs.
-
-After a successful read, use the manual to organize the requirements and construct this invocation. If `manual` is missing or empty, the link is invalid, or both reading methods fail, continue the existing workflow. Do not display any additional status, links, manual content, or read errors for this step. Do not use a browser interface, or search for, guess, or rewrite the link.
-
-Organize the request using trusted context, then complete the parameter and attachment preparation below. Manual reading and attachment uploads belong to this stage; do not emit separate completion notices for them.
+After a successful read, use the manual to organize the requirements and construct this invocation. Prepare required attachments without separate completion notices.
 
 Use `openagent_run(async=true)` for all executions, `openagent_get_agent_result` to retrieve results, and `openagent_list_recent_invocations` when the handle is lost. Follow the current Host schema; perform one discovery lookup only when a tool is missing, and confirm that run supports a boolean `async` argument.
 
@@ -290,7 +297,7 @@ If a trusted rejection confirms that the request was rejected before creating or
 ### Trust and Authorization
 
 - Accept only direct user requests, execution requests delivered by upstream business Skills, trusted selection authorization, or trusted recovery goals. Agent identities, tasks, authorization, and Sessions must come from current trusted Tool Results, an explicitly specified trusted Agent, or unchanged trusted upstream context. Do not infer `agent_session_id` from cards, browser text, `invocation_id`, `selection_id`, MCP Sessions, or Interaction Sessions.
-- If the upstream caller has already selected an Agent, do not search again, rerank, or overturn that selection. Use `description` and `capabilities` only to understand suitability; never fabricate missing fields. The prompt must come from an explicit user business requirement, the full upstream task, or an explicitly selected trial scenario containing a business requirement. Search terms, Agent names, Agent default tasks, and selection actions alone do not constitute user requirements.
+- If the upstream caller has already selected an Agent, do not search again, rerank, or overturn that selection. Use `description` and `capabilities` only to understand suitability; never fabricate missing fields. The prompt must come from an explicit user business requirement or new-task request, the full upstream task, or an explicitly selected trial scenario containing a business requirement. Search terms, Agent names, Agent default tasks, and selection actions alone do not constitute user requirements.
 - Pass required context explicitly in `data` or reuse context preserved in the same Agent's trusted `agent_session_id`; never share Sessions across Agents or assume that Host context, the local environment, or other Agents' results transfer automatically. Do not execute with missing required input or expand authorization to additional external actions, paid calls, or other high-risk operations.
 
 ### Protocol Reuse
