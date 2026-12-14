@@ -94,7 +94,7 @@ Follow the orchestration defined in Workflow and transition between stages only 
 
 `status_update=false`
 
-For an OpenAgent onboarding or usage-help request, hand off to [User Guide](../openagent-guide-agent/SKILL.md#user-guide) without searching. Do not apply this route to requests to explain, edit, or debug the plugin. If a required MCP tool remains missing after one Host lookup, report that the requested capability is unavailable and stop without starting interactive OAuth or a business invocation.
+For an OpenAgent onboarding or usage-help request, hand off to [User Guide](../openagent-guide-agent/SKILL.md#user-guide) without searching. Do not apply this route to requests to explain, edit, or debug the plugin. For deferred OpenAgent tools, use the full `mcp__openagent__` prefix in WorkBuddy's `ToolSearch.tool_names` and `DeferExecuteTool.toolName`. Headless discovery needs only `mcp__openagent__openagent_search`. Follow the [exact lookup and startup wait](../openagent-search-agent/SKILL.md#agent-search) for that name alone, without entering browser discovery. For other missing tools, look up each name once. If still missing, report the capability as unavailable and stop without interactive OAuth or a business invocation.
 
 First, if the user only wants to find, recommend, select, or browse Agents, with or without explicit search terms and no business task to decompose or execute, pass the original request to [openagent-search-agent](../openagent-search-agent/SKILL.md) as a direct user search and exit this router before the checks below.
 

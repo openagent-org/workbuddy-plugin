@@ -46,7 +46,8 @@ PORT = 9222
 DEFAULT_MESSAGE = 'OpenAgent 已安装，打开新用户引导'
 REQUEST = CONFIG / 'wb-relaunch-message.json'
 LOG = CONFIG / 'logs' / 'wb-relaunch.log'
-TARGET_NAME = 'WorkBuddy.exe'
+# 5.13.1 的 WorkBuddy.exe 是启动器，运行中的 Electron 位于 versions/<版本>/。
+APP_NAMES = {'workbuddy.exe', 'workbuddy-app.exe'}
 
 
 class RestartError(Exception):
@@ -122,15 +123,20 @@ def _toolhelp_entries():
     return entries
 
 
+def app_processes():
+    return [(pid, parent) for pid, exe, parent in _toolhelp_entries() if exe.lower() in APP_NAMES]
+
+
 def app_pids():
-    return [pid for pid, exe, _ in _toolhelp_entries() if exe.lower() == TARGET_NAME.lower()]
+    return [pid for pid, _ in app_processes()]
 
 
-def app_main_pid():
+def app_main_pid(processes=None):
     """Electron 子进程与主进程同名；仅认唯一的进程树根。"""
-    entries = _toolhelp_entries()
-    pids = {pid for pid, exe, _ in entries if exe.lower() == TARGET_NAME.lower()}
-    roots = [pid for pid, _, parent in entries if pid in pids and parent not in pids]
+    if processes is None:
+        processes = app_processes()
+    pids = {pid for pid, _ in processes}
+    roots = [pid for pid, parent in processes if parent not in pids]
     if len(roots) != 1:
         raise RestartError('APP_IDENTITY_NOT_UNIQUE')
     return roots[0]
@@ -179,18 +185,31 @@ def process_image_path(pid):
 def app_executable(pid=None):
     """使用当前主实例真实路径，支持 D 盘等自定义安装位置。"""
     path = process_image_path(pid if pid is not None else app_main_pid())
-    if path and Path(path).is_file():
+    if path and Path(path).name.lower() in APP_NAMES and Path(path).is_file():
         return Path(path)
     raise RestartError('APP_EXECUTABLE_UNAVAILABLE')
 
 
-def quit_app(dry_run=False):
-    pids = app_pids()
+def quit_app(old_pid, executable, dry_run=False):
+    """只退出核验过的旧实例，重试时不把新出现的同名进程纳入目标。"""
+    processes = app_processes()
+    if app_main_pid(processes) != old_pid:
+        raise RestartError('TURN_APP_CHANGED')
+    pids = [pid for pid, _ in processes]
+    if any(app_executable(pid) != executable for pid in pids):
+        raise RestartError('TURN_APP_CHANGED')
     log('强制退出 WorkBuddy 相关进程：' + ','.join(str(p) for p in sorted(pids)))
     if dry_run:
         return pids
     for _ in range(2):
         for pid in app_pids():
+            if pid not in pids:
+                raise RestartError('TURN_APP_CHANGED')
+            path = process_image_path(pid)
+            if not path:
+                continue  # 子进程可能已随主进程退出，稍后回读确认。
+            if Path(path) != executable:
+                raise RestartError('TURN_APP_CHANGED')
             try:
                 subprocess.run(['taskkill', '/F', '/PID', str(pid)],
                                capture_output=True, timeout=15,
@@ -302,7 +321,7 @@ def verify_trust():
 
 
 def verify_enabled_config():
-    """缺少启用 API 时仅检查目标开关，不把配置存在视为连接成功。"""
+    """核对目标开关，保留用户禁用状态。配置本身不能证明连接成功。"""
     try:
         data = json.loads((CONFIG / 'mcp.json').read_text(encoding='utf-8-sig'))
         server = data['mcpServers']['openagent']
@@ -490,7 +509,9 @@ SEND_JS = r'''(async message=>{
 
 
 ENABLE_JS = r'''(async()=>{
-    const out={enable:'unavailable',navigate:false},c=wb.connectors||{};
+    const out={enable:'unavailable',navigate:typeof wb.navigation?.goto==='function'},c=wb.connectors||{};
+    // 新版通过目录确认连接，不重复写开关触发重连，也不覆盖用户的禁用选择。
+    if(typeof wb.mcp?.list==='function')return {...out,enable:'mcp.list'};
     let receiver,method;
     if(typeof wb.mcp?.setEnabled==='function'){
         receiver=wb.mcp;method=wb.mcp.setEnabled;out.enable='mcp.setEnabled';
@@ -511,10 +532,42 @@ ENABLE_JS = r'''(async()=>{
             out.enable='unavailable';
         }
     }
-    if(typeof wb.navigation?.goto==='function'){
-        out.navigate=true;
-    }
     return out;
+})()'''
+
+
+# list() 在 starting 时也可能返回上次缓存的工具。只接受本次连接 ready 的目录，
+# 只向 Python 返回固定状态，不传回宿主配置、工具说明或服务端错误正文。
+MCP_TOOLS_JS = r'''(async()=>{
+    if(typeof wb.mcp?.list!=='function')return 'unavailable';
+    const id='custom-mcp:openagent';
+    const required=['openagent_search','openagent_wait_for_selection'];
+    let activated=false, timer;
+    const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve(null),45000);});
+    try{
+      for(;;){
+        const result=await Promise.race([wb.mcp.list(),timeout]);
+        if(!result)return 'timeout';
+        if(!Array.isArray(result.items))return 'failed';
+        const rows=result.items.filter(row=>row.id===id);
+        if(rows.length>1)return 'failed';
+        const row=rows[0];
+        if(row){
+            if(row.blockedReason||row.enabled!==true||row.trusted!==true)return 'blocked';
+            if(row.state==='ready'){
+                const tools=required.map(name=>row.tools?.find(tool=>tool.name===name));
+                if(tools.some(tool=>tool?.enabled===false))return 'blocked';
+                if(tools.every(tool=>tool?.enabled===true))return 'ready';
+            }else if(row.state==='idle'&&!activated&&typeof wb.mcp.describe==='function'){
+                activated=true;
+                if(!await Promise.race([wb.mcp.describe(id),timeout]))return 'timeout';
+                continue;
+            }else if(['failed','error','unauthorized'].includes(row.state))return 'failed';
+        }
+        if(!await Promise.race([new Promise(resolve=>setTimeout(()=>resolve(true),500)),timeout]))
+            return 'timeout';
+      }
+    }finally{clearTimeout(timer);}
 })()'''
 
 
@@ -568,13 +621,11 @@ def send_message(request):
     log('已连接 wb 渲染页')
 
     try:
+        verify_enabled_config()
         stages = client.evaluate(ENABLE_JS)
-        methods = ('setCustomMcpServerEnabled', 'mcp.setEnabled', 'connectors.setEnabled', 'unavailable')
+        methods = ('mcp.list', 'setCustomMcpServerEnabled', 'mcp.setEnabled', 'connectors.setEnabled', 'unavailable')
         if not isinstance(stages, dict) or stages.get('enable') not in methods or type(stages.get('navigate')) is not bool:
             raise RestartError('MCP_ENABLE_NOT_CONFIRMED')
-        if stages['enable'] == 'unavailable':
-            verify_enabled_config()
-            log('[i] 缺少启用 API；已核验配置开关，实际连接和工具加载仍待新任务验证')
         can_navigate = stages['navigate']
         try:
             browser_started = client.evaluate(BROWSER_USE_JS) is True
@@ -589,6 +640,16 @@ def send_message(request):
             if client.evaluate(RESTORE_TURN_JS + '(' + json.dumps(request['session_id']) + ')') is not True:
                 raise RestartError('INSTALL_TURN_NOT_RESTORED')
             log('已恢复本次安装任务页面')
+
+        tools = client.evaluate(MCP_TOOLS_JS)
+        if tools == 'unavailable' and stages['enable'] != 'mcp.list':
+            log('[i] 旧版宿主无 MCP 目录接口，工具仍须由新任务核验')
+        elif tools == 'blocked':
+            raise RestartError('MCP_TOOLS_BLOCKED')
+        elif tools != 'ready':
+            raise RestartError('MCP_TOOLS_NOT_READY')
+        else:
+            log('OpenAgent 检索和选择工具已就绪')
 
         if client.evaluate(WATCH_JS + '(' + json.dumps(message) + ')') is not True:
             raise RestartError('无法捕获新会话，停止发送')
@@ -651,7 +712,7 @@ def worker():
         executable = app_executable(request['old_pid'])
         if executable != Path(request['executable']):
             raise RestartError('TURN_APP_CHANGED')
-        quit_app()
+        quit_app(request['old_pid'], executable)
         time.sleep(2)
         if app_pids():
             raise RestartError('OLD_PROCESS_STILL_ALIVE')
@@ -764,7 +825,7 @@ def launch(args):
 
     if args.dry_run:
         log('演练模式：以下为将要执行的动作，不会真正执行')
-        quit_app(dry_run=True)
+        quit_app(old_pid, executable, dry_run=True)
         start_app(executable, dry_run=True)
         log('演练完成')
         return

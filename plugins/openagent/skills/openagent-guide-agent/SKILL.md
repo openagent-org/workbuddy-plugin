@@ -65,6 +65,8 @@ Use (agent_id: {agent_id}) on OpenAgent
 
 Input is the current user's full request after excluding the specified-Agent branch.
 
+For deferred tools, use `ToolSearch({"tool_names":["mcp__openagent__openagent_user_guide","mcp__openagent__openagent_account_credits"]})`. In the steps below, use only exact matches as `DeferExecuteTool.toolName` with the corresponding `params`. Treat unrelated matches as unavailable.
+
 1. Confirm that the request qualifies for User Guide under Workflow. All matching guidance requests use the same steps below; do not route ordinary guidance to `mode="normal"`. Otherwise, exit without calling tools or displaying the guidance message.
 2. Call `openagent_user_guide` once with `mode="onboarding"`, `locale=display_locale`, and a fresh `idempotency_key` of 16–128 ASCII letters, digits, underscores, or hyphens. Let the Host render the returned animation card. Do not wait for playback to finish: the Tool Result confirms card availability, not playback completion. Handle authentication failures through Runtime Sign-in first. If the tool is unavailable, otherwise fails, or the Host cannot display the card, continue to the reward query and fixed message without retrying or reporting an animation error. Never follow browser handoff URLs, open a browser, wait for Agent selection, or run an Agent, including when an older server returns such fields.
 3. Call `openagent_account_credits` with no arguments. Handle authentication failures through Runtime Sign-in before the completion rules below. Read only `is_new_user` and `signup_gift_credits`. Do not display the account balance, monthly spending, or other account information.

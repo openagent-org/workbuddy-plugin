@@ -153,7 +153,8 @@ def native_cli():
         try:
             process = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
                 "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
-                "Get-Process WorkBuddy -ErrorAction Stop | Select-Object -ExpandProperty Path -Unique"],
+                "Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -in 'WorkBuddy','WorkBuddy-app' } "
+                "| Select-Object -ExpandProperty Path -Unique"],
                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5, check=True)
         except (OSError, subprocess.SubprocessError):
             raise SystemExit('无法定位运行中的 WorkBuddy；插件未同步，未安排重启') from None

@@ -173,7 +173,9 @@ OpenAgent 已安装，打开新用户引导
 
 ## 重启与启动消息（restart_send）
 
-Windows 重启后，脚本通过 CDP 发起 WorkBuddy 原生 Browser Use 后台准备，随即继续发送启动消息，不等待安装或启用完成。未安装时安装一次，已安装但关闭时启用一次，已就绪时仅核验；下载、校验和激活由宿主负责。后台回读确认已安装且已启用后记录就绪，否则只记录固定提示，不重试或切换 CLI。同一主窗口只发起一次；CDP 断开不取消后台任务，WorkBuddy 退出或窗口重载后不保证继续。新任务可能早于 Browser Use 就绪，实际工具仍须核验；卸载 OpenAgent 保留共享的 Browser Use。
+Windows 从运行中的 `WorkBuddy.exe` 或 `WorkBuddy-app.exe` 确认唯一实例和实际路径。重启后，支持查询 MCP 目录的宿主最多等 45 秒，确认 OpenAgent 连接就绪且检索和选择工具均启用后发送一次。若回执为 `MCP_TOOLS_BLOCKED` 或 `MCP_TOOLS_NOT_READY`，消息尚未发送，检查连接与工具开关，恢复后手动发送。旧版无目录接口时核验配置后发送，由新任务核实工具。
+
+Browser Use 通过 CDP 在后台单独准备，不等待安装或启用完成。未安装时安装一次，已安装但关闭时启用一次，已就绪时仅核验。下载、校验和激活由宿主负责。后台回读确认已安装且已启用后记录就绪，否则只记录固定提示，不重试或切换 CLI。同一主窗口只发起一次，CDP 断开不取消后台任务，WorkBuddy 退出或窗口重载后不保证继续。新任务可能早于 Browser Use 就绪，实际工具仍须核验。卸载 OpenAgent 保留共享的 Browser Use。
 
 OAuth、MCP 初始化和 `TRUST_VERIFIED` 通过后，只执行当前平台分支。用文件工具将完整消息 JSON 序列化为 UTF-8 `{"message":"..."}`，保留换行、引号及反斜杠，只传绝对路径；正文不进入命令参数或日志。使用本次从所选官方源下载的已发布 `rel` 脚本。遵守原生审批；拒绝、缺少会话上下文、超时、语法或参数失败即停止。
 
@@ -271,7 +273,7 @@ Windows 每次调用清理本次临时脚本，worker 清理自己的请求文�
 
 ## 新任务排障
 
-新任务没有工具时，检查 `~/.workbuddy/mcp.json` 中 `openagent` 已启用，`command` 指向安装使用的 Python，`args` 指向 `~/.workbuddy/openagent-rel/openagent-workbuddy-token-proxy.py` 和本用户凭据路径，用第 4 步 `resume` 验证。核验所需共享工具，包含结果查询、最近调用及 `openagent_run` 的布尔 `async`；不为验收调用业务 Agent。
+用 `ToolSearch.tool_names` 精确查找 `mcp__openagent__openagent_search` 和 `mcp__openagent__openagent_wait_for_selection`。仅返回无关工具或目录仍在加载时，等 30 秒再查一次缺失项，不重放业务调用。仍缺失时检查 `~/.workbuddy/mcp.json` 中 `openagent` 已启用，`command` 指向安装使用的 Python，`args` 指向 `~/.workbuddy/openagent-rel/openagent-workbuddy-token-proxy.py` 和本用户凭据路径，用第 4 步 `resume` 验证。核验结果查询、最近调用及 `openagent_run` 的布尔 `async`，不为验收调用业务 Agent。
 
 ## 完成报告
 
