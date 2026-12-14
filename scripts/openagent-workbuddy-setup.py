@@ -81,7 +81,7 @@ if args.check_config:
     raise SystemExit(0)
 # plugin_verify
 import gzip, hashlib, json, re, time, zlib
-import shutil, subprocess
+import shutil, subprocess, uuid
 from pathlib import Path
 root = Path.home() / '.workbuddy'
 plugin = 'openagent@openagent-workbuddy'
@@ -241,19 +241,24 @@ def sync_plugins(deadline):
     dist = entry.parent.parent / 'dist'
     if (dist / 'codebuddy-lite-wb.mjs').is_file() and not (dist / 'codebuddy.js').is_file():
         environment['CODEBUDDY_FORCE_LITE_WB_BUNDLE'] = '1'
+    # WorkBuddy 5.13.1 缺少客户端标识时会先查询 Windows 设备信息，失败才生成 UUID。
+    # 插件管理无需读取设备信息。沿用宿主值，缺失时只为本次两个 CLI 子进程生成临时值。
+    cli_environment = environment
+    if os.name == 'nt' and not environment.get('CLIENT_INFO_MACHINE_ID'):
+        cli_environment = dict(environment, CLIENT_INFO_MACHINE_ID=str(uuid.uuid4()))
     # 宿主 marketplace add 不接受 ref；先确认官方仓库的默认分支仍为 rel。
     steps = (
-        ('发布分支核验', ['git', 'ls-remote', '--symref', selected_source['url'], 'HEAD']),
-        ('市场同步', [*command, 'plugin', 'marketplace', 'add', selected_source['url'], '--name', 'openagent-workbuddy']),
-        ('插件安装', [*command, 'plugin', 'install', plugin, '--scope', 'user']),
+        ('发布分支核验', ['git', 'ls-remote', '--symref', selected_source['url'], 'HEAD'], environment),
+        ('市场同步', [*command, 'plugin', 'marketplace', 'add', selected_source['url'], '--name', 'openagent-workbuddy'], cli_environment),
+        ('插件安装', [*command, 'plugin', 'install', plugin, '--scope', 'user'], cli_environment),
     )
     expected_sha = None
-    for name, arguments in steps:
+    for name, arguments, step_env in steps:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise SystemExit('插件同步等待超时，状态未确认；未安排重启，请先检查宿主安装状态')
         try:
-            result = subprocess.run(arguments, cwd=root.parent, env=environment, stdin=subprocess.DEVNULL,
+            result = subprocess.run(arguments, cwd=root.parent, env=step_env, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=remaining)
         except subprocess.TimeoutExpired:
             raise SystemExit(name + '超时（CLI_TIMEOUT；CLI 退出码未知），状态未确认；未安排重启，请先检查宿主安装状态') from None

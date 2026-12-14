@@ -142,13 +142,13 @@ Only for confirmed auth failure (`Unauthorized`), use step 4 `mode='refresh'` on
 
 ## Skills and message (settings)
 
-New markets: `autoUpdate: true` (also Windows JSON). Keep existing values/absence.
+Set `autoUpdate: true` for new markets only, including Windows.
 
 Five Skills. macOS sets user settings/project exclusions. Verify `CODEBUDDY_PROJECT_DIR` (default cwd) is the project root. No manual edits.
 
-setup 用宿主内置或 PATH 中的 codebuddy CLI 添加所选官方市场并安装用户级插件，先核对官方默认分支 rel；同步及来源、登记、文件、依赖核验共用 60 秒。失败或超时即停止，不清缓存或复制 Skills。`PLUGIN_READY` 仅表示文件和登记就绪。Do not automatically rerun the preparation command or schedule restart after failure/timeout. Only an explicit user request to resume permits recovery, with restart unscheduled and sending unattempted.
+setup 核对默认分支 rel，按需用宿主 codebuddy CLI 同步官方市场及用户插件。同步与来源、登记、文件、依赖核验共限 60 秒。不清缓存或复制 Skills。`PLUGIN_READY` 仅表示文件和登记就绪。Do not automatically rerun the preparation command or schedule restart on failure/timeout. Only an explicit user request to resume permits recovery before scheduling or sending.
 
-失败回执提供阶段、真实退出码和脱敏诊断；退出码 0 不代表成功。锁清理被拒时查同次 EISDIR，锁占用查持锁进程，市场异常查来源和登记；其余按本次阶段、时间查日志。不回显原始日志，不以无关警告代替根因，不删锁或关闭保护。
+仅报告阶段、实际退出码和脱敏诊断。退出 0 仍可能失败。查同次日志、锁清理 EISDIR、持锁进程和市场登记，不回显日志、不采信无关警告、不删锁或关闭保护。
 
 Agent selection requires the user's request, never examples/attachments/quotes. Without `agent_id`:
 
@@ -167,9 +167,9 @@ No `sa_` prefix is required; placeholders are not defaults. Keep the Agent; appe
 
 ## Restart and startup message (restart_send)
 
-Windows waits up to 45s for live search and selection tools before sending if MCP listing is supported. Browser Use installs/enables separately, survives CDP disconnect but may stop on exit/reload. Log failures only. Uninstall keeps it.
+Windows waits up to 45s for live search/selection when MCP listing is supported. Browser Use runs separately and survives CDP disconnect. Exit/reload may stop it. Log errors only. Keep on uninstall.
 
-After step 4 use existing trust. Save UTF-8 `{"message":"..."}` via file tool. Pass/log only its absolute path. Stop on errors, denial, missing context or timeout.
+After step 4 use existing trust. Save UTF-8 `{"message":"..."}` via file tool. Pass/log only absolute path. Stop on error, denial, missing context or timeout.
 
 ### macOS
 
@@ -205,7 +205,9 @@ Restart only (run_in_background=true): replace the arguments with `restart-only 
 
 ### Windows
 
-Use step 4's PowerShell options. Match source variables, download/JSON URLs and `-Source`. Escape path quotes: `'` → `''`.
+Use step 4's PowerShell options. Match source, URLs and `-Source`. Escape `'` as `''`.
+
+Explicit recovery only after OAuth/MCP/trust pass and before any scheduling or send attempt. Use `-Stage verify-and-prepare` with the same source. Verify only. No login, CLI sync, updates or edits. Stop on failure.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -221,9 +223,9 @@ try {
 }
 ```
 
-Edit only on successful preflight with `SETUP_CHECK_EXIT=1` and only `CONFIG_UPDATE_REQUIRED=<absolute settings.json path>`. Stop on errors.
+Edit only in normal mode on success with `SETUP_CHECK_EXIT=1` and only `CONFIG_UPDATE_REQUIRED=<settings.json path>`.
 
-Use native Read/Edit on that user’s `.workbuddy/settings.json` only. Preserve other fields. Write only if native Read/metadata proves absence and a recheck confirms it. Stop on denial, invalid data, edit failure or any source except missing or official `git`/`rel`. No shell/Python fallback. Never expose settings or credentials.
+Native Read/Edit only on user `.workbuddy/settings.json`. Preserve other fields. Write only after proving absence twice. Stop on denial, error, ambiguity or source outside missing/official `git`/`rel`. No shell edits or disclosure.
 
 ```json
 {
@@ -243,27 +245,27 @@ Use native Read/Edit on that user’s `.workbuddy/settings.json` only. Preserve 
 }
 ```
 
-After editing, rerun the block once with the same source. Stop if another edit is needed.
+After edits repeat once, same source. Stop on further differences.
 
-Require success and `PLUGIN_READY`/`RESTART_SCRIPT_READY`/`RESTART_PYTHON_READY`. Use these paths and the same JSON.
+Stop on `sandboxDenied=true` or policy denial even at exit 0. Report stage, never assume user refusal. Success with `PLUGIN_READY`, `RESTART_SCRIPT_READY` and `RESTART_PYTHON_READY` requires a separate call with these paths and the same JSON.
 
 ```powershell
 & '<RESTART_PYTHON_READY_ABSOLUTE_PATH>' -X utf8 -B '<RESTART_SCRIPT_READY_ABSOLUTE_PATH>' install --scheduled --require-existing-trust --wait-for-turn --message-file '<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>'
 ```
 
-Require success and `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH`. Restart waits for task completion and no other active tasks.
+Require success and `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH`. Waits for task completion and idle host.
 
 ### Finish and recovery
 
-End with the two-line report. Ignore later success notices including `TaskOutput`. No tools, logs or replies.
+End with the two-line report. Ignore later success/`TaskOutput`. No more calls or replies.
 
-Check new tasks and `~/.workbuddy/logs/wb-relaunch.log` (Windows `RESULT_PATH`). Never restart twice. Send manually only if unattempted (`AX_SKIP_*`, `AX_NOT_TRUSTED`), including `MCP_TOOLS_BLOCKED` or `MCP_TOOLS_NOT_READY` after recovery.
+Check new tasks and `~/.workbuddy/logs/wb-relaunch.log` (Windows `RESULT_PATH`). No second restart. Manual send only if unattempted (`AX_SKIP_*`, `AX_NOT_TRUSTED`, resolved `MCP_TOOLS_BLOCKED` or `MCP_TOOLS_NOT_READY`).
 
-Windows cleans temp scripts, requests and tasks. Report denied cleanup. Retry only permitted downloads/checks. Never replay OAuth/setup, switch configured sources or relax permissions.
+Windows cleans scripts, requests and tasks. Report denial. Retry permitted downloads/checks only. No OAuth/setup replay, source or permission changes.
 
 ## Troubleshooting
 
-Use exact `mcp__openagent__` names in `ToolSearch.tool_names`. For pending catalogs or unrelated matches, recheck missing names once after 30s. Check `~/.workbuddy/mcp.json` enablement, Python/proxy/credential paths and `resume`. Verify results, recent calls and `openagent_run` boolean `async` without running Agents.
+Use exact `mcp__openagent__` names in `ToolSearch.tool_names`. For pending/unrelated results recheck missing names once after 30s. Check `~/.workbuddy/mcp.json`, enablement, Python/proxy/credential paths and `resume`. Verify recent calls, results and `openagent_run` boolean `async` without running Agents.
 
 ## Report
 

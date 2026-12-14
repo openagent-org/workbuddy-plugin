@@ -450,7 +450,25 @@ class CDP:
             pass
 
 
-def find_wb():
+# 5.13.1 先暴露 wb，随后由路由组件注册 navigation。冷启动时只读探测，
+# 不向尚未挂载或只提供部分 SDK 的窗口发出导航、创建任务或发送指令。
+RENDERER_READY_JS = r'''(requireNavigation=>{
+    try {
+        const api=globalThis.wb;
+        if(typeof api?.conversations?.create!=='function'||
+           typeof api.conversations.prepareInput!=='function')return false;
+        if(!requireNavigation)return true;
+        const nav=api.navigation;
+        return typeof nav?.goto==='function'&&typeof nav.route==='string'&&nav.route.startsWith('/');
+    } catch(error) {
+        if(error?.code==='NOT_READY')return false;
+        throw error;
+    }
+})'''
+
+
+def find_wb(*, require_navigation=False):
+    ready = RENDERER_READY_JS + '(' + json.dumps(require_navigation) + ')'
     for _ in range(80):
         try:
             with urllib.request.urlopen('http://127.0.0.1:%d/json/list' % PORT, timeout=3) as response:
@@ -464,7 +482,7 @@ def find_wb():
             client = None
             try:
                 client = CDP(ws)
-                if client.evaluate('typeof globalThis.wb') == 'object':
+                if client.evaluate(ready) is True:
                     return client
             except Exception:
                 pass
@@ -613,15 +631,26 @@ def send_message(request):
     else:
         log('[!] CDP 端口 40 秒超时')
         return False
-    log('查找 wb 渲染页 …')
-    client = find_wb()
+    session_id = request.get('session_id')
+    log('等待 WorkBuddy 渲染页与输入接口就绪 …')
+    client = find_wb(require_navigation=bool(session_id))
     if not client:
-        log('[!] 未找到 wb 渲染页')
-        return False
+        raise RestartError('WORKBUDDY_RENDERER_NOT_READY')
     log('已连接 wb 渲染页')
 
     try:
         verify_enabled_config()
+        # 先离开冷启动首页，避免旧首页消费者抢先领取新任务的发送指令。
+        if session_id:
+            log('正在恢复本次安装任务页面')
+            try:
+                restored = client.evaluate(RESTORE_TURN_JS + '(' + json.dumps(session_id) + ')')
+            except (RuntimeError, OSError, ValueError):
+                raise RestartError('INSTALL_TURN_RESTORE_FAILED') from None
+            if restored is not True:
+                raise RestartError('INSTALL_TURN_NOT_RESTORED')
+            log('已恢复本次安装任务页面')
+
         stages = client.evaluate(ENABLE_JS)
         methods = ('mcp.list', 'setCustomMcpServerEnabled', 'mcp.setEnabled', 'connectors.setEnabled', 'unavailable')
         if not isinstance(stages, dict) or stages.get('enable') not in methods or type(stages.get('navigate')) is not bool:
@@ -635,12 +664,6 @@ def send_message(request):
             log('Browser Use 后台准备已安排，不等待完成，继续发送启动消息')
         else:
             log('[!] Browser Use 后台准备未确认启动，继续发送启动消息')
-        # 先离开冷启动首页，避免旧首页消费者抢先领取新任务的发送指令。
-        if request.get('session_id'):
-            if client.evaluate(RESTORE_TURN_JS + '(' + json.dumps(request['session_id']) + ')') is not True:
-                raise RestartError('INSTALL_TURN_NOT_RESTORED')
-            log('已恢复本次安装任务页面')
-
         tools = client.evaluate(MCP_TOOLS_JS)
         if tools == 'unavailable' and stages['enable'] != 'mcp.list':
             log('[i] 旧版宿主无 MCP 目录接口，工具仍须由新任务核验')

@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('preflight', 'prepare', 'check-and-prepare')]
+  [ValidateSet('preflight', 'prepare', 'check-and-prepare', 'verify-and-prepare')]
   [string]$Stage,
   [Parameter(Mandatory = $true)]
   [ValidateSet('gitee', 'github')]
@@ -56,6 +56,7 @@ if ($Stage -ne 'prepare') {
       return
     }
     if ($needsEdit) {
+      if ($Stage -eq 'verify-and-prepare') { throw 'Recovery requires existing configuration' }
       Remove-Item -LiteralPath $setup -Force
       return
     }
@@ -75,7 +76,8 @@ $restartDir = Join-Path ([IO.Path]::GetTempPath()) ('openagent-restart-' + [guid
 New-Item -ItemType Directory -Path $restartDir | Out-Null
 try {
   $pythonExe = Resolve-Python
-  $result = & $pythonExe -X utf8 -B $setup --source $Source --sync-only
+  $mode = if ($Stage -eq 'verify-and-prepare') { '--verify-only' } else { '--sync-only' }
+  $result = & $pythonExe -X utf8 -B $setup --source $Source $mode
   $code = $LASTEXITCODE
   $result | Write-Output
   if ($code -ne 0 -or $result -notcontains 'PLUGIN_READY') { throw 'Plugin verification failed' }
