@@ -43,6 +43,13 @@ IS_WINDOWS = os.name == 'nt'
 
 CONFIG = Path.home() / '.workbuddy'
 PORT = 9222
+TURN_SETTLE_SECONDS = 5
+BUSY_STATES = ('working', 'planning', 'pending')
+SETTLING_STATES = ('completed', 'active', 'idle')
+KNOWN_STATES = BUSY_STATES + SETTLING_STATES + (
+    'failed', 'cancelled', 'canceled', 'terminated', 'interrupted', 'archived', 'error')
+HOST_INIT_SECONDS = 90
+MCP_READY_SECONDS = 45
 DEFAULT_MESSAGE = 'OpenAgent 已安装，打开新用户引导'
 REQUEST = CONFIG / 'wb-relaunch-message.json'
 LOG = CONFIG / 'logs' / 'wb-relaunch.log'
@@ -51,7 +58,7 @@ APP_NAMES = {'workbuddy.exe', 'workbuddy-app.exe'}
 
 
 class RestartError(Exception):
-    pass
+    turn_status = None
 
 
 def log(message):
@@ -261,20 +268,36 @@ def turn_status(session_id):
 
 
 def wait_for_turn(request):
-    """前台已经返回；后台每秒等待 completed，没有超时，失败不退出应用。"""
+    """等待安装轮结束，给宿主短时间同步状态，只有连续两次完成才放行。"""
     session_id = request['session_id']
     if not session_id:
         return
     log('等待当前任务 completed')
+    deadline = None
+    previous = None
     while True:
         if request['old_pid'] != app_main_pid():
             raise RestartError('TURN_APP_CHANGED')
         state = turn_status(session_id)
-        if state == 'completed':
+        if deadline is None and state in BUSY_STATES:
+            time.sleep(1)
+            continue
+
+        # 收尾时可能短暂回到空闲状态。不能将空闲当作成功，也不能跟着新任务继续等。
+        now = time.monotonic()
+        if deadline is None:
+            deadline = now + TURN_SETTLE_SECONDS
+        if state not in SETTLING_STATES or now >= deadline:
+            error = RestartError('TURN_NOT_COMPLETED')
+            error.turn_status = state if state in KNOWN_STATES else 'unknown'
+            log('安装任务未稳定完成，保留窗口 status=' + error.turn_status)
+            raise error
+        if state == previous == 'completed':
             return
-        if state not in ('working', 'planning', 'pending'):
-            raise RestartError('TURN_NOT_COMPLETED')
-        time.sleep(1)
+        if state != previous:
+            log('复核安装任务 status=' + state)
+        previous = state
+        time.sleep(min(.5, deadline - now))
 
 
 def stdio_trust_key(entry):
@@ -355,29 +378,47 @@ def remove_scheduled_request(task_name):
 # ---------------------------------------------------------------- CDP
 
 
-class CDP:
-    """标准库实现本机 CDP 通信；保留 60 秒等待及原有错误语义。"""
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError()
+    return seconds
 
-    def __init__(self, ws):
+
+class CDP:
+    """启动期间按阶段截止时间收发，其他调用默认等待 60 秒。"""
+
+    def __init__(self, ws, *, deadline=None):
         hostport, self.path = ws[5:].split('/', 1)
         self.path = '/' + self.path
         host, port = hostport.split(':')
-        self.sock = socket.create_connection((host, int(port)), timeout=10)
+        handshake_end = time.monotonic() + 10
+        if deadline is not None:
+            handshake_end = min(handshake_end, deadline)
+        self.sock = socket.create_connection((host, int(port)), timeout=remaining(handshake_end))
+        try:
+            self._handshake(host, port, handshake_end)
+        except Exception:
+            self.close()
+            raise
+        self._id = 0
+
+    def _handshake(self, host, port, deadline):
         key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.settimeout(remaining(deadline))
         self.sock.sendall(('GET %s HTTP/1.1\r\nHost: %s:%s\r\nUpgrade: websocket\r\n'
                            'Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n'
                            'Sec-WebSocket-Version: 13\r\n\r\n'
                            % (self.path, host, port, key)).encode())
         buffer = b''
         while b'\r\n\r\n' not in buffer:
+            self.sock.settimeout(remaining(deadline))
             part = self.sock.recv(4096)
             if not part:
-                self.sock.close()
                 raise RuntimeError('CDP closed')
             buffer += part
         if b'101' not in buffer.split(b'\r\n')[0]:
             raise RuntimeError('WS handshake failed')
-        self._id = 0
 
     def _send(self, payload):
         data = json.dumps(payload).encode()
@@ -395,10 +436,12 @@ class CDP:
         header += mask
         self.sock.sendall(bytes(header) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
 
-    def _recv(self):
+    def _recv(self, deadline=None):
         def readn(count):
             chunk = b''
             while len(chunk) < count:
+                if deadline is not None:
+                    self.sock.settimeout(remaining(deadline))
                 part = self.sock.recv(count - len(chunk))
                 if not part:
                     raise RuntimeError('CDP closed')
@@ -417,13 +460,15 @@ class CDP:
             payload = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
         return b0 & 0x0F, payload
 
-    def call(self, method, params=None, timeout=60):
+    def call(self, method, params=None, *, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + 60
         self._id += 1
         message_id = self._id
+        self.sock.settimeout(remaining(deadline))
         self._send({'id': message_id, 'method': method, 'params': params or {}})
-        self.sock.settimeout(timeout)
         while True:
-            opcode, payload = self._recv()
+            opcode, payload = self._recv(deadline)
             if opcode == 0x8:
                 raise RuntimeError('CDP closed')
             if opcode not in (0x1, 0x2):
@@ -434,11 +479,11 @@ class CDP:
                     raise RuntimeError('%s: %s' % (method, message['error']))
                 return message.get('result', {})
 
-    def evaluate(self, expression, await_promise=True):
+    def evaluate(self, expression, await_promise=True, *, deadline=None):
         result = self.call('Runtime.evaluate', {
             'expression': expression, 'awaitPromise': await_promise,
             'returnByValue': True, 'userGesture': True,
-        })
+        }, deadline=deadline)
         if result.get('exceptionDetails'):
             raise RuntimeError('JS exception')
         return result.get('result', {}).get('value')
@@ -467,11 +512,13 @@ RENDERER_READY_JS = r'''(requireNavigation=>{
 })'''
 
 
-def find_wb(*, require_navigation=False):
+def find_wb(*, deadline, require_navigation=False):
     ready = RENDERER_READY_JS + '(' + json.dumps(require_navigation) + ')'
-    for _ in range(80):
+    # /json/list 同时探测端口与渲染页，所有重试共用宿主初始化的截止时间。
+    while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen('http://127.0.0.1:%d/json/list' % PORT, timeout=3) as response:
+            with urllib.request.urlopen('http://127.0.0.1:%d/json/list' % PORT,
+                                        timeout=min(3, remaining(deadline))) as response:
                 pages = [t for t in json.loads(response.read().decode()) if t.get('type') == 'page']
         except Exception:
             pages = []
@@ -481,14 +528,14 @@ def find_wb(*, require_navigation=False):
                 continue
             client = None
             try:
-                client = CDP(ws)
-                if client.evaluate(ready) is True:
+                client = CDP(ws, deadline=deadline)
+                if client.evaluate(ready, deadline=deadline) is True:
                     return client
             except Exception:
                 pass
             if client:
                 client.close()
-        time.sleep(0.5)
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     return None
 
 
@@ -558,35 +605,64 @@ ENABLE_JS = r'''(async()=>{
 # 只向 Python 返回固定状态，不传回宿主配置、工具说明或服务端错误正文。
 MCP_TOOLS_JS = r'''(async()=>{
     if(typeof wb.mcp?.list!=='function')return 'unavailable';
-    const id='custom-mcp:openagent';
-    const required=['openagent_search','openagent_wait_for_selection'];
-    let activated=false, timer;
-    const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve(null),45000);});
+    let result;
     try{
-      for(;;){
-        const result=await Promise.race([wb.mcp.list(),timeout]);
-        if(!result)return 'timeout';
-        if(!Array.isArray(result.items))return 'failed';
-        const rows=result.items.filter(row=>row.id===id);
-        if(rows.length>1)return 'failed';
-        const row=rows[0];
-        if(row){
-            if(row.blockedReason||row.enabled!==true||row.trusted!==true)return 'blocked';
-            if(row.state==='ready'){
-                const tools=required.map(name=>row.tools?.find(tool=>tool.name===name));
-                if(tools.some(tool=>tool?.enabled===false))return 'blocked';
-                if(tools.every(tool=>tool?.enabled===true))return 'ready';
-            }else if(row.state==='idle'&&!activated&&typeof wb.mcp.describe==='function'){
-                activated=true;
-                if(!await Promise.race([wb.mcp.describe(id),timeout]))return 'timeout';
-                continue;
-            }else if(['failed','error','unauthorized'].includes(row.state))return 'failed';
-        }
-        if(!await Promise.race([new Promise(resolve=>setTimeout(()=>resolve(true),500)),timeout]))
-            return 'timeout';
-      }
-    }finally{clearTimeout(timer);}
+        result=await wb.mcp.list();
+    }catch(error){
+        return error?.code==='NOT_READY'?'host_starting':'failed';
+    }
+    if(!Array.isArray(result?.items))return 'failed';
+    const rows=result.items.filter(row=>row.id==='custom-mcp:openagent');
+    if(rows.length>1)return 'failed';
+    const row=rows[0];
+    if(!row)return 'pending';
+    if(row.blockedReason||row.enabled!==true||row.trusted!==true)return 'blocked';
+    if(row.state==='ready'){
+        const required=['openagent_search','openagent_wait_for_selection'];
+        const tools=required.map(name=>row.tools?.find(tool=>tool.name===name));
+        if(tools.some(tool=>tool?.enabled===false))return 'blocked';
+        if(tools.every(tool=>tool?.enabled===true))return 'ready';
+    }else if(row.state==='idle'&&typeof wb.mcp.describe==='function')return 'idle';
+    else if(['failed','error','unauthorized'].includes(row.state))return 'failed';
+    return 'pending';
 })()'''
+
+MCP_ACTIVATE_JS = r'''(async()=>Boolean(await wb.mcp.describe('custom-mcp:openagent')))()'''
+
+
+def wait_for_tools(client, deadline, *, has_catalog):
+    # 首次有效目录证明宿主后台已响应。这份目录也用于判定工具，无需再读一次。
+    catalog_seen = False
+    activated = False
+    try:
+        while True:
+            remaining(deadline)
+            status = client.evaluate(MCP_TOOLS_JS, deadline=deadline)
+            remaining(deadline)
+            if status == 'unavailable' and not has_catalog and not catalog_seen:
+                log('[i] 旧版宿主无 MCP 目录接口，工具仍须由新任务核验')
+                return
+            if status == 'blocked':
+                raise RestartError('MCP_TOOLS_BLOCKED')
+            if status == 'ready':
+                log('OpenAgent 检索和选择工具已就绪')
+                return
+            if status not in ('host_starting', 'pending', 'idle'):
+                raise RestartError('MCP_TOOLS_NOT_READY')
+            if not catalog_seen and status != 'host_starting':
+                catalog_seen = True
+                deadline = time.monotonic() + MCP_READY_SECONDS
+                log('WorkBuddy 工具目录已响应，等待 OpenAgent 就绪（最长 %d 秒）' % MCP_READY_SECONDS)
+            if status == 'idle' and not activated:
+                activated = True
+                if client.evaluate(MCP_ACTIVATE_JS, deadline=deadline) is not True:
+                    raise RestartError('MCP_TOOLS_NOT_READY')
+                continue
+            time.sleep(min(0.5, remaining(deadline)))
+    except (TimeoutError, socket.timeout):
+        if catalog_seen:
+            raise RestartError('MCP_TOOLS_NOT_READY') from None
+        raise
 
 
 def _probe(client, expression, default=None):
@@ -597,83 +673,79 @@ def _probe(client, expression, default=None):
         return default
 
 
-RESTORE_TURN_JS = r'''(async sessionId=>{
-    const deadline=Date.now()+45000;
+RESTORE_TURN_JS = r'''(async (sessionId,timeoutMs)=>{
+    const deadline=Date.now()+timeoutMs;
     let timer;
     try{
         const moved=await Promise.race([
             wb.navigation.goto({tab:"conversation",path:sessionId}).then(()=>true),
-            new Promise(resolve=>{timer=setTimeout(()=>resolve(false),45000);})
+            new Promise(resolve=>{timer=setTimeout(()=>resolve(false),timeoutMs);})
         ]);
         if(!moved)return false;
         while(Date.now()<deadline){
             if(wb.navigation.route==='/conversation/'+sessionId&&wb.conversations.currentId===sessionId)
                 return true;
-            await new Promise(resolve=>setTimeout(resolve,200));
+            await new Promise(resolve=>setTimeout(resolve,Math.min(200,deadline-Date.now())));
         }
         return false;
     }finally{clearTimeout(timer);}
 })'''
 
 
-def send_message(request):
-    """通过发送 API 确认一次提交；会话定位仅用于导航，未知结果不补发。"""
-    message = request['message']
-    log('等待 CDP 端口 %d …' % PORT)
-    for _ in range(80):
+def prepare_host(client, session_id, deadline):
+    verify_enabled_config()
+    # 先离开冷启动首页，避免旧首页消费者抢先领取新任务的发送指令。
+    if session_id:
+        log('正在恢复本次安装任务页面')
+        restore = RESTORE_TURN_JS + '(%s,%d)' % (json.dumps(session_id), remaining(deadline) * 1000)
         try:
-            probe = socket.create_connection(('127.0.0.1', PORT), timeout=2)
-            probe.close()
-            log('TCP 端口已连通')
-            break
-        except OSError:
-            time.sleep(0.5)
+            restored = client.evaluate(restore, deadline=deadline)
+        except (TimeoutError, socket.timeout):
+            raise
+        except (RuntimeError, OSError, ValueError):
+            raise RestartError('INSTALL_TURN_RESTORE_FAILED') from None
+        if restored is not True:
+            raise RestartError('INSTALL_TURN_NOT_RESTORED')
+        log('已恢复本次安装任务页面')
+
+    stages = client.evaluate(ENABLE_JS, deadline=deadline)
+    methods = ('mcp.list', 'setCustomMcpServerEnabled', 'mcp.setEnabled', 'connectors.setEnabled', 'unavailable')
+    if not isinstance(stages, dict) or stages.get('enable') not in methods or type(stages.get('navigate')) is not bool:
+        raise RestartError('MCP_ENABLE_NOT_CONFIRMED')
+    try:
+        browser_started = client.evaluate(BROWSER_USE_JS, deadline=deadline) is True
+    except Exception:
+        browser_started = False
+    if browser_started:
+        log('Browser Use 后台准备已安排，不等待完成，继续检查工具')
     else:
-        log('[!] CDP 端口 40 秒超时')
-        return False
+        log('[!] Browser Use 后台准备未确认启动，继续检查工具')
+    wait_for_tools(client, deadline, has_catalog=stages['enable'] == 'mcp.list')
+    return stages['navigate']
+
+
+def send_message(request):
+    """初始化和工具检查通过后才进入发送流程。"""
+    message = request['message']
     session_id = request.get('session_id')
-    log('等待 WorkBuddy 渲染页与输入接口就绪 …')
-    client = find_wb(require_navigation=bool(session_id))
+    deadline = time.monotonic() + HOST_INIT_SECONDS
+    log('等待 WorkBuddy 初始化（最长 %d 秒）' % HOST_INIT_SECONDS)
+    client = find_wb(deadline=deadline, require_navigation=bool(session_id))
     if not client:
-        raise RestartError('WORKBUDDY_RENDERER_NOT_READY')
+        raise RestartError('WORKBUDDY_HOST_NOT_READY')
     log('已连接 wb 渲染页')
 
-    try:
-        verify_enabled_config()
-        # 先离开冷启动首页，避免旧首页消费者抢先领取新任务的发送指令。
-        if session_id:
-            log('正在恢复本次安装任务页面')
-            try:
-                restored = client.evaluate(RESTORE_TURN_JS + '(' + json.dumps(session_id) + ')')
-            except (RuntimeError, OSError, ValueError):
-                raise RestartError('INSTALL_TURN_RESTORE_FAILED') from None
-            if restored is not True:
-                raise RestartError('INSTALL_TURN_NOT_RESTORED')
-            log('已恢复本次安装任务页面')
-
-        stages = client.evaluate(ENABLE_JS)
-        methods = ('mcp.list', 'setCustomMcpServerEnabled', 'mcp.setEnabled', 'connectors.setEnabled', 'unavailable')
-        if not isinstance(stages, dict) or stages.get('enable') not in methods or type(stages.get('navigate')) is not bool:
-            raise RestartError('MCP_ENABLE_NOT_CONFIRMED')
-        can_navigate = stages['navigate']
+    with closing(client):
         try:
-            browser_started = client.evaluate(BROWSER_USE_JS) is True
-        except Exception:
-            browser_started = False
-        if browser_started:
-            log('Browser Use 后台准备已安排，不等待完成，继续发送启动消息')
-        else:
-            log('[!] Browser Use 后台准备未确认启动，继续发送启动消息')
-        tools = client.evaluate(MCP_TOOLS_JS)
-        if tools == 'unavailable' and stages['enable'] != 'mcp.list':
-            log('[i] 旧版宿主无 MCP 目录接口，工具仍须由新任务核验')
-        elif tools == 'blocked':
-            raise RestartError('MCP_TOOLS_BLOCKED')
-        elif tools != 'ready':
-            raise RestartError('MCP_TOOLS_NOT_READY')
-        else:
-            log('OpenAgent 检索和选择工具已就绪')
+            can_navigate = prepare_host(client, session_id, deadline)
+        except (TimeoutError, socket.timeout):
+            raise RestartError('WORKBUDDY_HOST_NOT_READY') from None
+        return submit_message(client, message, can_navigate)
 
+
+def submit_message(client, message, can_navigate):
+    """只提交一次。即使回执丢失，也不重新进入发送流程。"""
+    try:
         if client.evaluate(WATCH_JS + '(' + json.dumps(message) + ')') is not True:
             raise RestartError('无法捕获新会话，停止发送')
 
@@ -708,54 +780,51 @@ def send_message(request):
         log('[!] 新会话已创建，但界面跳转未确认；不补发消息')
         return True
     finally:
-        try:
-            _probe(client, '(()=>{const s=globalThis.__wbRestartCreated;if(s){'
-                           'if(s.api.create===s.wrapped)s.api.create=s.original;'
-                           'delete globalThis.__wbRestartCreated;}})()')
-        finally:
-            client.close()
+        _probe(client, '(()=>{const s=globalThis.__wbRestartCreated;if(s){'
+                       'if(s.api.create===s.wrapped)s.api.create=s.original;'
+                       'delete globalThis.__wbRestartCreated;}})()')
 
 
 # ---------------------------------------------------------------- 主流程
 
 
+def restart_and_send(request):
+    """只使用已通过等待和核验的原请求，不重新领取或等待任务。"""
+    if request['old_pid'] != app_main_pid():
+        raise RestartError('TURN_APP_CHANGED')
+    verify_trust()
+    executable = app_executable(request['old_pid'])
+    if executable != Path(request['executable']):
+        raise RestartError('TURN_APP_CHANGED')
+    quit_app(request['old_pid'], executable)
+    time.sleep(2)
+    if app_pids():
+        raise RestartError('OLD_PROCESS_STILL_ALIVE')
+    log('旧实例已退出')
+    start_app(executable)
+    ok = send_message(request)
+    log('流程结束（启动消息提交=%s）' % ('已确认' if ok else '未确认'))
+    return 0 if ok else 1
+
+
 def worker():
-    """核验目标实例后重启；外层 Job 成员关系不等于分离失败。"""
+    """普通后台仅处理自己领取的请求，计划任务由独立入口核验和清理。"""
     request = None
     try:
         # CREATE_BREAKAWAY_FROM_JOB 已由 Windows 在创建时校验。嵌套 Job
         # 中允许脱离内层后仍留在外层，不能把任意 Job 成员关系当作失败。
         log('后台 Job 成员=%s' % in_job())
         request = json.loads(REQUEST.read_text(encoding='utf-8-sig'))
+        if request.get('scheduled_task'):
+            raise RestartError('SCHEDULED_REQUEST_CHANGED')
         log('Python 后台开始 PID=%d' % os.getpid())
         wait_for_turn(request)
-        if request['old_pid'] != app_main_pid():
-            raise RestartError('TURN_APP_CHANGED')
-        verify_trust()
-        executable = app_executable(request['old_pid'])
-        if executable != Path(request['executable']):
-            raise RestartError('TURN_APP_CHANGED')
-        quit_app(request['old_pid'], executable)
-        time.sleep(2)
-        if app_pids():
-            raise RestartError('OLD_PROCESS_STILL_ALIVE')
-        log('旧实例已退出')
-        start_app(executable)
-        ok = send_message(request)
-        log('流程结束（启动消息提交=%s）' % ('已确认' if ok else '未确认'))
-        sys.exit(0 if ok else 1)
+        sys.exit(restart_and_send(request))
     finally:
         try:
-            if isinstance(request, dict) and request.get('scheduled_task'):
-                remove_scheduled_request(request['scheduled_task'])
-            else:
-                # Legacy workers must not remove a scheduled request they never read.
-                try:
-                    current = json.loads(REQUEST.read_text(encoding='utf-8-sig'))
-                except (OSError, ValueError):
-                    current = {}
-                if not isinstance(current, dict) or not current.get('scheduled_task'):
-                    REQUEST.unlink()
+            current = json.loads(REQUEST.read_text(encoding='utf-8-sig'))
+            if current == request and isinstance(current, dict) and not current.get('scheduled_task'):
+                REQUEST.unlink()
         except (OSError, ValueError):
             pass
 
@@ -786,7 +855,7 @@ def self_check():
     if session_id:
         try:
             state = turn_status(session_id)
-            record('当前任务状态', state in ('working', 'planning', 'pending', 'completed'),
+            record('当前任务状态', state in BUSY_STATES or state == 'completed',
                    '%s → %s' % (session_id[:8], state))
         except RestartError as error:
             record('当前任务状态', False, str(error))
@@ -835,8 +904,8 @@ def launch(args):
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', session_id):
             raise RestartError('TURN_CONTEXT_REQUIRED')
         state = turn_status(session_id)
-        if state not in ('working', 'planning', 'pending'):
-            raise RestartError('TURN_NOT_ACTIVE: %s' % state)
+        if state not in BUSY_STATES:
+            raise RestartError('TURN_NOT_ACTIVE: %s' % (state if state in KNOWN_STATES else 'unknown'))
         if args.dry_run:
             log('演练：当前任务状态 %s，安装时会由后台等待 completed' % state)
 
@@ -1160,6 +1229,8 @@ def error_info(error):
     text = str(error)
     if re.fullmatch(r'[A-Z][A-Z0-9_]*', text):
         result['code'] = text
+    if isinstance(error, RestartError) and error.turn_status is not None:
+        result['turn_status'] = error.turn_status
     return result
 
 
@@ -1244,16 +1315,11 @@ def run_scheduled_worker(task_name, arm_timeout=60):
                 raise RuntimeError('SCHEDULED_REQUEST_CHANGED')
             event('worker')
             try:
-                worker()
-            except SystemExit as error:
-                primary_exit = error.code if isinstance(error.code, int) else (0 if error.code is None else 1)
-                result['worker_exit_code'] = primary_exit
+                primary_exit = restart_and_send(request)
             except Exception as error:
                 result['worker_exit_code'] = 1
                 raise
-            else:
-                primary_exit = 0
-                result['worker_exit_code'] = 0
+            result['worker_exit_code'] = primary_exit
             event('worker_finished', worker_exit_code=result['worker_exit_code'])
     except Exception as error:
         result['failed_stage'] = result['stage']

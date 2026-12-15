@@ -173,7 +173,7 @@ OpenAgent 已安装，打开新用户引导
 
 ## 重启与启动消息（restart_send）
 
-Windows 从运行中的 `WorkBuddy.exe` 或 `WorkBuddy-app.exe` 确认唯一实例和实际路径。重启后，支持查询 MCP 目录的宿主最多等 45 秒，确认 OpenAgent 连接就绪且检索和选择工具均启用后发送一次。若回执为 `MCP_TOOLS_BLOCKED` 或 `MCP_TOOLS_NOT_READY`，消息尚未发送，检查连接与工具开关，恢复后手动发送。旧版无目录接口时核验配置后发送，由新任务核实工具。
+Windows 核对唯一的 `WorkBuddy.exe` 或 `WorkBuddy-app.exe` 及路径。重启后等宿主初始化最多 90 秒。首次读到有效目录后，另等 OpenAgent MCP 最多 45 秒。连接就绪且检索和选择工具均启用时立即发送一次。`WORKBUDDY_HOST_NOT_READY`、`MCP_TOOLS_BLOCKED` 或 `MCP_TOOLS_NOT_READY` 表示未发送，排障后手动发送。旧版无目录时核验配置后发送，由新任务核实工具。
 
 Browser Use 通过 CDP 在后台单独准备，不等待安装或启用完成。未安装时安装一次，已安装但关闭时启用一次，已就绪时仅核验。下载、校验和激活由宿主负责。后台回读确认已安装且已启用后记录就绪，否则只记录固定提示，不重试或切换 CLI。同一主窗口只发起一次，CDP 断开不取消后台任务，WorkBuddy 退出或窗口重载后不保证继续。新任务可能早于 Browser Use 就绪，实际工具仍须核验。卸载 OpenAgent 保留共享的 Browser Use。
 

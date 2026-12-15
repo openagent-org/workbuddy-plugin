@@ -167,7 +167,7 @@ No `sa_` prefix is required; placeholders are not defaults. Keep the Agent; appe
 
 ## Restart and startup message (restart_send)
 
-Windows waits up to 45s for live search/selection when MCP listing is supported. Browser Use runs separately and survives CDP disconnect. Exit/reload may stop it. Log errors only. Keep on uninstall.
+Windows waits up to 90s for a valid MCP list, then 45s max for OpenAgent. Send once as soon as search and selection are ready. Browser Use survives CDP disconnects but may stop on exit/reload. Log errors only. Keep on uninstall.
 
 After step 4 use existing trust. Save UTF-8 `{"message":"..."}` via file tool. Pass/log only absolute path. Stop on error, denial, missing context or timeout.
 
@@ -207,7 +207,7 @@ Restart only (run_in_background=true): replace the arguments with `restart-only 
 
 Use step 4's PowerShell options. Match source, URLs and `-Source`. Escape `'` as `''`.
 
-Explicit recovery only after OAuth/MCP/trust pass and before any scheduling or send attempt. Use `-Stage verify-and-prepare` with the same source. Verify only. No login, CLI sync, updates or edits. Stop on failure.
+Recovery by request after OAuth/MCP/trust checks, before scheduling or sending. Same source, `-Stage verify-and-prepare`. No login, sync, edits or updates. Stop on failure.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -223,7 +223,7 @@ try {
 }
 ```
 
-During normal installation, if preflight reports `CONFIG_BOM_DETECTED`, the same command removes only the leading UTF-8 BOM from the user’s `settings.json` before plugin sync. Leave all other bytes intact. Read-only recovery stops without changing the file.
+For `CONFIG_BOM_DETECTED`, preflight strips only the leading UTF-8 BOM from user `settings.json` before sync. Read-only recovery stops unchanged.
 
 Edit only in normal mode on success with `SETUP_CHECK_EXIT=1` and only `CONFIG_UPDATE_REQUIRED=<settings.json path>`.
 
@@ -249,19 +249,19 @@ Native Read/Edit only on user `.workbuddy/settings.json`. Preserve other fields.
 
 After edits repeat once, same source. Stop on further differences.
 
-Stop on `sandboxDenied=true` or policy denial even at exit 0. Report stage, never assume user refusal. Success with `PLUGIN_READY`, `RESTART_SCRIPT_READY` and `RESTART_PYTHON_READY` requires a separate call with these paths and the same JSON.
+Stop on `sandboxDenied=true` or policy denial even at exit 0. Report stage, never infer user refusal. Require success and `PLUGIN_READY`/`RESTART_SCRIPT_READY`/`RESTART_PYTHON_READY`. Call separately with those paths and JSON.
 
 ```powershell
 & '<RESTART_PYTHON_READY_ABSOLUTE_PATH>' -X utf8 -B '<RESTART_SCRIPT_READY_ABSOLUTE_PATH>' install --scheduled --require-existing-trust --wait-for-turn --message-file '<ABSOLUTE_PATH_TO_STARTUP_MESSAGE_JSON>'
 ```
 
-Require success and `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH`. Waits for task completion and idle host.
+Require success and `TASK_NAME`/`SCHEDULED_WORKER_PID`/`RESULT_PATH`. Worker waits for task end and idle host.
 
 ### Finish and recovery
 
 End with the two-line report. Ignore later success/`TaskOutput`. No more calls or replies.
 
-Check new tasks and `~/.workbuddy/logs/wb-relaunch.log` (Windows `RESULT_PATH`). No second restart. Manual send only if unattempted (`AX_SKIP_*`, `AX_NOT_TRUSTED`, resolved `MCP_TOOLS_BLOCKED` or `MCP_TOOLS_NOT_READY`).
+Check new tasks and `~/.workbuddy/logs/wb-relaunch.log` (Windows `RESULT_PATH`). No second restart. Manual send only if unattempted (`AX_SKIP_*`, `AX_NOT_TRUSTED`, resolved `WORKBUDDY_HOST_NOT_READY`, `MCP_TOOLS_BLOCKED` or `MCP_TOOLS_NOT_READY`).
 
 Windows cleans scripts, requests and tasks. Report denial. Retry permitted downloads/checks only. No OAuth/setup replay, source or permission changes.
 
