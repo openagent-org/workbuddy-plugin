@@ -1077,7 +1077,7 @@ def task_operation(operation, payload):
     outcome = subprocess.run(
         [str(powershell), '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', TASK_POWERSHELL],
         input=json.dumps(data, ensure_ascii=False), capture_output=True,
-        encoding='utf-8', errors='replace', timeout=30,
+        encoding='utf-8', errors='replace', timeout=60 if operation == 'remove' else 30,
         creationflags=subprocess.CREATE_NO_WINDOW)
     if outcome.returncode != 0:
         raise RestartError('TASK_%s_FAILED' % operation.upper())
