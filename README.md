@@ -2,6 +2,8 @@
 
 Find and use OpenAgent agents from WorkBuddy with five Skills and the shared OpenAgent MCP connection.
 
+桌面显示已连接时，新任务可能还在加载工具。启动过程中遇到临时网络故障，代理会在 30 秒预算内自动重连，最多两次。新用户引导和余额查询会在本任务内按完整工具名等待，最长 60 秒。若 WorkBuddy 已结束连接并标记服务不可用，可在 WorkBuddy 中重新连接 OpenAgent，再打开新任务。插件不会自动重发引导或余额请求。
+
 macOS 重启 WorkBuddy 后预填启动消息。仅对固定首次引导语，脚本会在已有辅助功能权限且新任务、文案与发送按钮均核对通过时尝试点击一次。指定 Agent 或包含业务需求的消息保留为草稿。请先检查新任务，仅在确认未尝试发送时手动发送。投递草稿后，后台会按安装选项尝试安装或启用腾讯官方 Browser Use，最多 30 秒。首次启用后可能需再次正常重启才能自动关页，工具不可用时请手动关闭发现页。
 
 Windows 支持运行中的 `WorkBuddy.exe` 和 `WorkBuddy-app.exe`。计划任务连续两次读到安装会话已完成，并确认没有其他活跃任务后才重启。若 `RESULT_PATH` 指向的回执中出现 `TURN_NOT_COMPLETED`，说明本次未重启也未发送，可查看 `error.turn_status` 排查。
