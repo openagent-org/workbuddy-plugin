@@ -48,8 +48,9 @@ if ($Stage -ne 'prepare') {
     $checkLines | Write-Output
     Write-Output ('SETUP_CHECK_EXIT=' + $checkCode)
     $ready = $checkCode -eq 0 -and $checkLines -contains 'CONFIG_READY'
+    $needsBomRemoval = $checkCode -eq 0 -and $checkLines.Count -eq 1 -and $checkLines[0] -eq 'CONFIG_BOM_DETECTED'
     $needsEdit = $checkCode -eq 1 -and $checkLines.Count -eq 1 -and $checkLines[0] -match '^CONFIG_UPDATE_REQUIRED=.+$'
-    if (-not ($ready -or $needsEdit)) { throw 'Setup preflight failed' }
+    if (-not ($ready -or $needsEdit -or $needsBomRemoval)) { throw 'Setup preflight failed' }
     if ($Stage -eq 'preflight') {
       Write-Output ('SETUP_SCRIPT_READY=' + $setup)
       Write-Output ('PREPARE_SCRIPT_READY=' + $PSCommandPath)

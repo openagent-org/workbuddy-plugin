@@ -233,6 +233,8 @@ try {
 }
 ```
 
+常规安装预检返回 `CONFIG_BOM_DETECTED` 时，同一次准备命令会在同步插件前自动移除用户 `settings.json` 开头的 UTF-8 BOM，其余字节原样保留。无需手动转码。只读恢复遇到 BOM 即停止，保留原文件。
+
 配置就绪直接核对回执。仅常规安装预检调用成功且只报 `CONFIG_UPDATE_REQUIRED=<settings.json绝对路径>` 和 `SETUP_CHECK_EXIT=1` 时编辑。其他异常或超时即停。
 
 仅用原生 Read/Edit 合并上述用户 `.workbuddy/settings.json`，保留其他设置。仅原生读取或元信息证明文件不存在且写前复核后才用 Write。只接受缺失或官方 `git`/`rel` 来源。拒绝、无效、歧义、冲突或编辑失败即停，不用 shell/Python 兜底，不输出配置或凭据。

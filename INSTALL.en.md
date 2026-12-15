@@ -223,6 +223,8 @@ try {
 }
 ```
 
+During normal installation, if preflight reports `CONFIG_BOM_DETECTED`, the same command removes only the leading UTF-8 BOM from the user’s `settings.json` before plugin sync. Leave all other bytes intact. Read-only recovery stops without changing the file.
+
 Edit only in normal mode on success with `SETUP_CHECK_EXIT=1` and only `CONFIG_UPDATE_REQUIRED=<settings.json path>`.
 
 Native Read/Edit only on user `.workbuddy/settings.json`. Preserve other fields. Write only after proving absence twice. Stop on denial, error, ambiguity or source outside missing/official `git`/`rel`. No shell edits or disclosure.

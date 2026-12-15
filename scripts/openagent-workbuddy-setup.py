@@ -2,6 +2,8 @@
 """合并 WorkBuddy 设置，调用原生插件管理并核验就绪；失败时停止，不安排重启。"""
 
 import argparse
+import codecs
+import os
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--source', choices=('gitee', 'github'), help='新安装默认 gitee；已有官方来源在未指定时保留')
@@ -18,22 +20,36 @@ requested_source = args.source
 selected_source = official_sources[requested_source or 'gitee']
 
 # settings
-import json, os, tempfile
+import json, tempfile
 from pathlib import Path
 
 def write_if_changed(path, data, before, mode):
+    # Windows 宿主直接 JSON.parse，Python 解析字节时却会自动忽略 UTF-8 BOM。
+    without_bom = None
     if before is not None and data == json.loads(before):
-        return False
-    if args.check_config or args.verify_only or args.sync_only:
+        if os.name != 'nt' or not before.startswith(codecs.BOM_UTF8):
+            return False
+        if args.check_config:
+            print('CONFIG_BOM_DETECTED')
+            raise SystemExit(0)
+        if args.verify_only:
+            raise SystemExit('settings.json 含 UTF-8 BOM，请通过常规安装修复')
+        without_bom = before.removeprefix(codecs.BOM_UTF8)
+    elif args.check_config or args.verify_only or args.sync_only:
         raise SystemExit('CONFIG_UPDATE_REQUIRED=' + str(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.openagent-', dir=path.parent) as directory:
         temporary = Path(directory) / path.name
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if without_bom is not None:
+            temporary.write_bytes(without_bom)
+        else:
+            temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         temporary.chmod(mode)
         if path.is_symlink() or (path.read_bytes() if path.exists() else None) != before:
             raise SystemExit('配置已被其他进程修改，停止并重新检查')
         os.replace(temporary, path)
+        if without_bom is not None and path.read_bytes() != without_bom:
+            raise SystemExit('settings.json 去除 BOM 后回读不一致，停止')
     return True
 
 path = Path.home() / '.workbuddy' / 'settings.json'
@@ -203,7 +219,10 @@ def native_failure_reason(output):
 
 
 def installed_plugin_version(expected_sha=None):
-    settings = json.loads((root / 'settings.json').read_bytes())
+    raw = (root / 'settings.json').read_bytes()
+    if os.name == 'nt' and raw.startswith(codecs.BOM_UTF8):
+        raise SystemExit('settings.json 含 UTF-8 BOM，请通过常规安装修复')
+    settings = json.loads(raw)
     source = selected_source
     if settings.get('enabledPlugins', {}).get(plugin) is not True or settings.get('extraKnownMarketplaces', {}).get('openagent-workbuddy', {}).get('source') != source:
         raise SystemExit('插件未启用或市场来源不符，停止')
